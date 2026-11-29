@@ -1,3 +1,6 @@
+import { redactQuietIntakeText } from "./quiet-intake-prose.js";
+import { localAgentWorkspaceRoots, validateQuietIntakeStateLocation } from "./quiet-intake-config.js";
+import { QuietIntakeSpool } from "./quiet-intake-spool.js";
 import { loadConfig } from "./config.js";
 import { formatFastCommandError, formatFastStatusLine, handleFastCommand } from "./codex-fast.js";
 import { EFFORT_DEFAULT_PERMISSION, formatEffortError, parseEffortAction } from "./session-effort-wire.js";
@@ -759,6 +762,8 @@ export function createTelegramAutoRetryTransformer(): Transformer {
 /** Backward-compatible name retained for existing deep imports. */
 export const createDraftSkipAutoRetryTransformer = createTelegramAutoRetryTransformer;
 
+const LOCAL_COMMANDS = ["fast", "start", "reconnect", "clean", "effort", "status"];
+
 /**
  * Create and configure the Telegram bot.
  */
@@ -769,6 +774,7 @@ export function createTelegramBot(
     onUpdate?: () => void;
     onSuccessfulPoll?: () => void;
     draftCoordinator?: ActiveDraftCoordinator;
+    quietIntakeStateRoots?: readonly string[];
     /** Fresh local-control config; defaults to the regular loader without secret resolution. */
     loadConfig?: () => BotConfig;
     bindingReload?: TelegramBindingReload;
@@ -782,6 +788,36 @@ export function createTelegramBot(
     throw new Error("telegramToken is required for Telegram bot");
   }
   const token = config.telegramToken;
+  const quietIntake = config.quietIntake;
+  let spool: QuietIntakeSpool | undefined;
+  let lastSpoolWarning = -Infinity;
+  const warnQuietIntake = () => {
+    if (Date.now() - lastSpoolWarning < 60_000) return;
+    lastSpoolWarning = Date.now();
+    log.warn("quiet-intake", "Quiet intake state or capture error");
+  };
+  let deferredCaptureErrors = 0;
+  const flushCaptureErrors = () => {
+    if (spool && deferredCaptureErrors) {
+      spool.recordCaptureErrors(deferredCaptureErrors);
+      deferredCaptureErrors = 0;
+    }
+  };
+  const cleanQuietIntake = () => {
+    try {
+      spool?.cleanup();
+      flushCaptureErrors();
+    } catch { warnQuietIntake(); }
+  };
+  if (quietIntake) {
+    try {
+      const agent = config.agents[quietIntake.agentId];
+      validateQuietIntakeStateLocation(quietIntake, [...(opts?.quietIntakeStateRoots ?? []), ...localAgentWorkspaceRoots(config.agents)]);
+      spool = new QuietIntakeSpool(quietIntake, agent);
+      cleanQuietIntake();
+      setInterval(cleanQuietIntake, 60_000).unref();
+    } catch { warnQuietIntake(); }
+  }
   const bot = new Bot(token);
   const bindingReload = opts?.bindingReload;
   const getBindings = bindingReload?.getBindings ?? (() => config.bindings);
@@ -811,7 +847,17 @@ export function createTelegramBot(
 
   // Outermost transformer: observe completion of each logical getUpdates call,
   // including grammY polling calls, without retaining request/response data.
-  const pollProgress = createPollProgressProbe(Date.now, opts?.onSuccessfulPoll);
+  let quietPollObserved = false;
+  const pollProgress = createPollProgressProbe(Date.now, () => {
+    opts?.onSuccessfulPoll?.();
+    if (spool && !quietPollObserved && bot.isRunning()) {
+      try {
+        spool.observePoll();
+        quietPollObserved = true;
+        log.info("quiet-intake", "Configured quiet intake observed a successful Telegram poll");
+      } catch { warnQuietIntake(); }
+    }
+  });
   bot.api.config.use(pollProgress.transformer);
 
   // Simple long polling waits for update middleware before the next poll.
@@ -896,6 +942,58 @@ export function createTelegramBot(
     }
 
     await next();
+  });
+
+  if (quietIntake) bot.use(async (ctx, next) => {
+    const message = ctx.message;
+    if (!message || message.chat.id !== quietIntake.chatId ||
+      (message.chat.type !== "group" && message.chat.type !== "supergroup")) {
+      await next();
+      return;
+    }
+    if (ctx.hasCommand(LOCAL_COMMANDS)) {
+      await next();
+      return;
+    }
+    const captureFailed = () => {
+      warnQuietIntake();
+      deferredCaptureErrors = Math.min(9999, deferredCaptureErrors + 1);
+      try { flushCaptureErrors(); } catch { /* The timer retries once state is writable. */ }
+    };
+    if (message.from?.is_bot === false && Number.isSafeInteger(message.from.id) && message.from.id > 0
+      && !message.sender_chat && !message.is_automatic_forward) {
+      try {
+        const entities = message.entities ?? message.caption_entities ?? [];
+        const source = message.text ?? message.caption ?? extractRichIntake(message.rich_message, undefined, true).text;
+        const spans = entities.filter(entity => (entity.type === "bot_command" && entity.offset === 0)
+          || ["phone_number", "email", "mention", "text_mention", "url", "code", "pre", "spoiler"].includes(entity.type))
+          .sort((a, b) => a.offset - b.offset);
+        let offset = 0;
+        let projected = "";
+        for (const span of spans) {
+          if (span.offset > offset) projected += source.slice(offset, span.offset);
+          if (span.offset + span.length > offset && span.type !== "bot_command") {
+            projected += source.slice(Math.max(offset, span.offset), span.offset + span.length).replace(/[^\n]+/g, " ");
+          }
+          offset = Math.max(offset, span.offset + span.length);
+        }
+        const redacted = redactQuietIntakeText(projected + source.slice(offset)).trimEnd();
+        const text = spans[0]?.type === "bot_command" ? redacted.trimStart() : redacted;
+        if (text.trim()) await spool?.capture(message.message_id, message.date, text);
+      } catch { captureFailed(); }
+    }
+    const binding = resolveBinding(message.chat.id, getBindings(), message.message_thread_id);
+    if (!binding) return;
+    let addressed: boolean;
+    try {
+      addressed = shouldRespondInGroup(binding, bot.botInfo.id, bot.botInfo.username, message, config.sessionDefaults);
+    } catch {
+      // A malformed rich payload must not break polling or suppress an otherwise
+      // recognizable mention/reply.
+      addressed = shouldRespondInGroup(binding, bot.botInfo.id, bot.botInfo.username,
+        { ...message, rich_message: undefined }, config.sessionDefaults);
+    }
+    if (addressed) await next();
   });
 
   // An authenticated message mutates the Telegram timeline immediately. Stop

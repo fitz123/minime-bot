@@ -1,3 +1,4 @@
+import { quietIntakeScope, validateQuietIntakeBindings } from "./quiet-intake-config.js";
 import { isDeepStrictEqual } from "node:util";
 import { resolveBinding } from "./telegram-binding.js";
 import type { BotConfig, TelegramBinding } from "./types.js";
@@ -68,6 +69,23 @@ export function createTelegramBindingReload(startup: BotConfig, readConfig: () =
       }
       if (!isDeepStrictEqual(candidate.bindings.filter(binding => binding.kind === "dm"), startupDms)) {
         throw new Error("Telegram DM binding changes require a restart");
+      }
+      if (!isDeepStrictEqual(startup.quietIntake, candidate.quietIntake)) {
+        throw new Error("Changing quiet intake requires a restart");
+      }
+      if (startup.quietIntake) {
+        const settings = startup.quietIntake;
+        const currentAgent = startup.agents[settings.agentId];
+        const nextAgent = candidate.agents[settings.agentId];
+        if (quietIntakeScope(settings, currentAgent) !== quietIntakeScope(settings, nextAgent)
+          || currentAgent.model !== nextAgent.model || currentAgent.thinking !== nextAgent.thinking) {
+          throw new Error("Changing the quiet intake destination requires a restart");
+        }
+        validateQuietIntakeBindings(settings, candidate.bindings, candidate.sessionDefaults.requireMention);
+        if (!isDeepStrictEqual(candidate.bindings.filter(binding => binding.chatId === settings.chatId),
+          startup.bindings.filter(binding => binding.chatId === settings.chatId))) {
+          throw new Error("Changing the quiet intake group requires a restart");
+        }
       }
       const groups = candidate.bindings.filter(binding => binding.kind === "group");
       if (groups.some(binding => dmChatIds.has(binding.chatId))) {

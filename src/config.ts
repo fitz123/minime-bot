@@ -1,3 +1,4 @@
+import { validateQuietIntake } from "./quiet-intake-config.js";
 import { readFileSync, existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve, dirname, isAbsolute, normalize } from "node:path";
@@ -151,7 +152,7 @@ function validateInstanceOverlay(raw: unknown): Record<string, unknown> {
       }
       continue;
     }
-    if (key === "triggerInput" || key === "collaboration" || key === "privateTopics") {
+    if (key === "triggerInput" || key === "collaboration" || key === "privateTopics" || key === "quietIntake") {
       continue;
     }
     if (key === "behavioralFoundation") {
@@ -306,6 +307,8 @@ function mergeInstanceConfig(
   const mergeBase = { ...withBindingIdentity };
   const genericOverlay = { ...instance };
   delete genericOverlay.bindingIdentityOverrides;
+  delete mergeBase.quietIntake;
+  delete genericOverlay.quietIntake;
   if (instance.discord === false) {
     delete mergeBase.discord;
     delete genericOverlay.discord;
@@ -361,6 +364,7 @@ interface RawConfig {
   piExtraExtensions?: unknown;
   collaboration?: unknown;
   privateTopics?: unknown;
+  quietIntake?: unknown;
   logLevel?: string;
   metricsPort?: number;
   metricsHost?: string;
@@ -379,7 +383,7 @@ interface RawConfig {
 }
 
 interface LoadConfigOptions {
-  resolveSecrets?: boolean;
+  resolveSecrets?: boolean | "telegram-only";
   /** Explicit reload validates group edits and resolves the Telegram credential alone. */
   telegramBindingReload?: boolean;
   secretExecFileSync?: ExecFileSyncLike;
@@ -1137,7 +1141,8 @@ export function loadConfig(configPath?: string, options: LoadConfigOptions = {})
   }
 
   // Validate Discord config (optional)
-  const otherSecretOptions = options.telegramBindingReload ? { ...options, resolveSecrets: false } : options;
+  const otherSecretOptions = options.telegramBindingReload || options.resolveSecrets === "telegram-only"
+    ? { ...options, resolveSecrets: false } : options;
   const discord = validateDiscordConfig(raw.discord, agents, sopsFile, otherSecretOptions);
 
   const triggerInput = validateTriggerInput(
@@ -1155,6 +1160,7 @@ export function loadConfig(configPath?: string, options: LoadConfigOptions = {})
   }
 
   const sessionDefaults = validateSessionDefaults(raw.sessionDefaults);
+  const quietIntake = validateQuietIntake(raw.quietIntake, { agents, bindings, sessionDefaults });
 
   // Log level: env var overrides config file
   const logLevel = parseLogLevel(process.env.LOG_LEVEL) ?? parseLogLevel(raw.logLevel);
@@ -1208,7 +1214,7 @@ export function loadConfig(configPath?: string, options: LoadConfigOptions = {})
     defaultDeliveryThreadId = raw.defaultDeliveryThreadId;
   }
 
-  return { telegramToken, agents, behavioralFoundation, bindings, sessionDefaults, whisperModelPath, piExtraExtensions, collaboration, privateTopics, logLevel, metricsPort, metricsHost, discord, adminChatId, defaultDeliveryChatId, defaultDeliveryThreadId, triggerInput };
+  return { telegramToken, agents, behavioralFoundation, bindings, sessionDefaults, whisperModelPath, piExtraExtensions, collaboration, privateTopics, quietIntake, logLevel, metricsPort, metricsHost, discord, adminChatId, defaultDeliveryChatId, defaultDeliveryThreadId, triggerInput };
 }
 
 function realpathOrResolve(path: string): string {

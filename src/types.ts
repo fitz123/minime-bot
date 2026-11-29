@@ -1,4 +1,5 @@
 import type { InputRichMessageWithoutUpload } from "grammy/types";
+import type { QuietIntakeConfig } from "./quiet-intake-config.js";
 
 // Core types for the Minime bot
 
@@ -193,6 +194,8 @@ export interface BotConfig {
   collaboration?: { socketPath: string };
   /** Opt-in cosmetic presentation for authorized private Telegram topics. Restart to change. */
   privateTopics?: { enabled: boolean; maxNameGraphemes: number };
+  /** Primary-only Telegram project intake. Restart to change. */
+  quietIntake?: QuietIntakeConfig;
   logLevel?: LogLevel;
   metricsPort?: number;
   metricsHost?: string;

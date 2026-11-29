@@ -1,3 +1,4 @@
+import { resolveWorkspaceContract } from "./workspace-contract.js";
 import { loadConfig } from "./config.js";
 import { SessionManager } from "./session-manager.js";
 import { CollaborationRouter, collaborationTransport } from "./collaboration.js";
@@ -263,8 +264,10 @@ async function main(): Promise<void> {
     // Mutable reference so onUpdate callback can reach the watchdog
     // (watchdog needs bot.api, which doesn't exist until after createTelegramBot)
     let onUpdateFn: (() => void) | undefined;
+    const paths = config.quietIntake ? resolveWorkspaceContract().paths : undefined;
     const { bot, messageQueue, echoWatcher: ew, pollProgress, updateProcessing, topicController, reloadGroupBindings } = createTelegramBot(config, sessionManager, {
       bindingReload: telegramBindingReload,
+      quietIntakeStateRoots: paths && [paths.packageRoot, paths.controlWorkspaceRoot],
       loadConfig: loadControlConfig,
       hasOtherActivePlatform: () => !!discordClient?.isReady() && (config.discord?.bindings.length ?? 0) > 0,
       onUpdate: () => onUpdateFn?.(),
