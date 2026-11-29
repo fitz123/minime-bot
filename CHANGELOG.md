@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026.11.18
+
+- Add opt-in quiet Telegram text intake and managed private project synthesis (#295, #296).
+
 ## Unreleased
 
 ## 2026.11.17
