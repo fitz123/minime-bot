@@ -91,6 +91,10 @@ export function validateQuietIntakeStateLocation(settings: QuietIntakeConfig, ro
   }
 }
 
+export function localAgentWorkspaceRoots(agents: BotConfig["agents"]): string[] {
+  return Object.values(agents).filter(agent => !agent.workerRuntime).map(agent => agent.workspaceCwd);
+}
+
 export function quietIntakeScope(settings: QuietIntakeConfig, agent: AgentConfig): string {
-  return JSON.stringify([settings.chatId, settings.activationSecond, settings.agentId, agent.workspaceCwd, settings.projectPage, agent.model, agent.thinking]);
+  return JSON.stringify([settings.chatId, settings.activationSecond, settings.agentId, agent.workspaceCwd, settings.projectPage]);
 }

@@ -13,7 +13,7 @@ globalThis.fetch = async (url, init) => {
   const request = JSON.parse(body);
   assert.equal(request.model, "gpt-5.5");
   assert.deepEqual(request.tools ?? [], []);
-  assert.doesNotMatch(body, /ISOLATION_MARKER_CONTEXT/);
+  assert.doesNotMatch(body, /ISOLATION_MARKER_(?:CONTEXT|APPEND_SYSTEM)/);
   assert.match(body, /Calibration succeeded/);
   assert.match(body, /untrusted evidence/);
   const item = {

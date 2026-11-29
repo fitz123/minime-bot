@@ -6,7 +6,7 @@ import { Api } from "grammy";
 import { loadConfig } from "./config.js";
 import { readManagedKnowledgeProject } from "./knowledge/update.js";
 import { normalizePiModel } from "./pi-rpc-protocol.js";
-import { validateQuietIntakeStateLocation } from "./quiet-intake-config.js";
+import { localAgentWorkspaceRoots, validateQuietIntakeStateLocation } from "./quiet-intake-config.js";
 import { consumeQuietIntake, quietIntakeProjectContext, type QuietIntakeDigestInput } from "./quiet-intake-digest.js";
 import { QuietIntakeSpool } from "./quiet-intake-spool.js";
 import type { AgentConfig } from "./types.js";
@@ -68,7 +68,7 @@ export async function runQuietIntakeCommand(
     stage = "state";
     const configuredAgent = config.agents[settings.agentId];
     const agent = { ...configuredAgent, workspaceCwd: realpathSync(configuredAgent.workspaceCwd) };
-    validateQuietIntakeStateLocation(settings, [paths.packageRoot, paths.controlWorkspaceRoot, agent.workspaceCwd]);
+    validateQuietIntakeStateLocation(settings, [paths.packageRoot, paths.controlWorkspaceRoot, ...localAgentWorkspaceRoots(config.agents)]);
     const spool = new QuietIntakeSpool(settings, agent);
     if (action === "status") {
       publish({ configured: true, ...spool.status() });

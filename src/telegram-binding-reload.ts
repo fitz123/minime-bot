@@ -75,7 +75,10 @@ export function createTelegramBindingReload(startup: BotConfig, readConfig: () =
       }
       if (startup.quietIntake) {
         const settings = startup.quietIntake;
-        if (quietIntakeScope(settings, startup.agents[settings.agentId]) !== quietIntakeScope(settings, candidate.agents[settings.agentId])) {
+        const currentAgent = startup.agents[settings.agentId];
+        const nextAgent = candidate.agents[settings.agentId];
+        if (quietIntakeScope(settings, currentAgent) !== quietIntakeScope(settings, nextAgent)
+          || currentAgent.model !== nextAgent.model || currentAgent.thinking !== nextAgent.thinking) {
           throw new Error("Changing the quiet intake destination requires a restart");
         }
         validateQuietIntakeBindings(settings, candidate.bindings, candidate.sessionDefaults.requireMention);

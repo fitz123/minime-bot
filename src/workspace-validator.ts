@@ -4,7 +4,7 @@ import { parse as parseYaml } from "yaml";
 import { loadConfig } from "./config.js";
 import { loadMergedCrons } from "./cron-loader.js";
 import { readManagedKnowledgeProject } from "./knowledge/update.js";
-import { validateQuietIntakeStateLocation } from "./quiet-intake-config.js";
+import { localAgentWorkspaceRoots, validateQuietIntakeStateLocation } from "./quiet-intake-config.js";
 import { KNOWLEDGE_V2_FORMAT, resolveKnowledgeLayout } from "./knowledge/layout.js";
 import type { BotConfig } from "./types.js";
 import {
@@ -271,7 +271,7 @@ export function validateWorkspaceContract(
     const settings = config.quietIntake;
     const agent = config.agents[settings.agentId];
     try {
-      validateQuietIntakeStateLocation(settings, [contract.paths.packageRoot, contract.paths.controlWorkspaceRoot, agent.workspaceCwd]);
+      validateQuietIntakeStateLocation(settings, [contract.paths.packageRoot, contract.paths.controlWorkspaceRoot, ...localAgentWorkspaceRoots(config.agents)]);
       readManagedKnowledgeProject(agent.workspaceCwd, settings.projectPage);
     } catch {
       issue(issues, "error", "quietIntake requires dedicated external runtime state and an existing managed Knowledge project");

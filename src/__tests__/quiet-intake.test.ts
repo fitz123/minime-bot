@@ -6,17 +6,18 @@ import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, wr
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import type { Update } from "grammy/types";
 import { ActiveDraftCoordinator } from "../active-draft-coordinator.js";
-import { inspectProcessStartToken } from "../runtime-guard.js";
+import { acquireRuntimeGuard, inspectProcessStartToken } from "../runtime-guard.js";
 import { lookupMessage } from "../message-content-index.js";
-import { formatKnowledgePage } from "../knowledge/update.js";
+import { formatKnowledgePage, readManagedKnowledgeProject } from "../knowledge/update.js";
 import { generateKnowledgeV2Schema } from "../knowledge/layout.js";
 import { loadConfig } from "../config.js";
 import { createTelegramBindingReload } from "../telegram-binding-reload.js";
 import { runCliAsync } from "../cli.js";
 import { hasQuietIntakeTelegramCapability } from "../quiet-intake-cli.js";
-import { consumeQuietIntake } from "../quiet-intake-digest.js";
+import { consumeQuietIntake, quietIntakeProjectContext } from "../quiet-intake-digest.js";
 import { QuietIntakeSpool, QUIET_INTAKE_TTL_SECONDS } from "../quiet-intake-spool.js";
 import { createTelegramBot } from "../telegram-bot.js";
 import type { SessionManager } from "../session-manager.js";
@@ -96,6 +97,11 @@ test("real grammY routing to a private spool and managed project write", async t
   await deliver(10, { rich_message: { blocks: [{ type: "paragraph", text: "A direct rich reply." }] },
     reply_to_message: message(120, { from: botUser, text: "Do not copy parent" }) });
   await deliver(11, { text: "/start", entities: [{ type: "bot_command", offset: 0, length: 6 }] });
+  await deliver(20, { text: "/fixture", entities: [{ type: "bot_command", offset: 0, length: 8 }] });
+  await deliver(21, { text: "/fixture A calibration note.", entities: [{ type: "bot_command", offset: 0, length: 8 }] });
+  await deliver(22, { text: "Spoiler marker", entities: [{ type: "spoiler", offset: 0, length: 14 }] });
+  await deliver(23, { text: "password: marker\nA safe sample.\n    Hidden indentation." });
+  assert.equal(spool.status().pending, 5);
   assert.equal(calls.filter(call => call === "sendMessage").length, 1);
   t.mock.timers.tick(5000);
   for (let i = 0; i < 10; i++) await new Promise<void>(resolve => setImmediate(resolve));
@@ -112,8 +118,13 @@ test("real grammY routing to a private spool and managed project write", async t
   }));
   assert.equal(invalid.stage, "response");
   assert.equal(readFileSync(pagePath, "utf8"), original);
-  assert.equal(spool.status().pending, 3);
+  assert.equal(spool.status().pending, 5);
   const beforeCommit = spool.snapshot().map(record => [record.id, readFileSync(join(settings.stateDir, record.id + ".json"))] as const);
+  for (const response of ['{"overflow":true}', JSON.stringify({ facts: Array(12).fill({}) })]) {
+    const capacity = await consumeQuietIntake(spool, workspace, async () => response);
+    assert.equal(capacity.stage, "coverage");
+    assert.equal(spool.status().pending, 5);
+  }
   const concurrent = await consumeQuietIntake(spool, workspace, async input => {
     const ongoing = consumeQuietIntake(spool, workspace, async () => assert.fail("second digest used Pi"));
     assert.equal((await ongoing).stage, "spool");
@@ -122,16 +133,17 @@ test("real grammY routing to a private spool and managed project write", async t
   });
   assert.equal(concurrent.stage, "write");
   assert.equal(readFileSync(pagePath, "utf8"), original + "\nConcurrent edit.\n");
-  assert.equal(spool.status().pending, 3);
+  assert.equal(spool.status().pending, 5);
   const applied = await consumeQuietIntake(spool, workspace, async input => {
     assert.match(input.projectContext, /Existing plan/);
     assert.deepEqual(input.messages.map(item => item.text), [
-      "The synthetic instrument is calibrated.", "addressed @fixture_bot", "A direct rich reply.",
+      "The synthetic instrument is calibrated.", "addressed", "A direct rich reply.", "A calibration note.", "A safe sample.",
     ]);
     return JSON.stringify({ facts: [{ kind: "confirmed", text: "Instrument calibration is complete.", sources: [input.messages[0].id] }] });
   });
   assert.equal(applied.stage, "committed");
   assert.equal(applied.losses.error, 1);
+  assert.equal(spool.status().lastReportedLosses.error, 1);
   const updated = readFileSync(pagePath, "utf8");
   assert.ok(updated.startsWith(original + "\nConcurrent edit.\n"));
   assert.equal(statSync(pagePath).mode & 0o777, 0o600);
@@ -142,7 +154,7 @@ test("real grammY routing to a private spool and managed project write", async t
   assert.equal(spool.status().pending, 0);
   for (const [id, bytes] of beforeCommit) writeFileSync(join(settings.stateDir, id + ".json"), bytes);
   const replay = await consumeQuietIntake(spool, workspace, async () => assert.fail("receipt must prevent replay"));
-  assert.equal(replay.processed, 3);
+  assert.equal(replay.processed, 5);
   assert.equal(readFileSync(pagePath, "utf8"), updated);
   await deliver(13, { text: "Already known calibration." });
   const noFacts = await consumeQuietIntake(spool, workspace, async input => {
@@ -159,6 +171,7 @@ test("real grammY routing to a private spool and managed project write", async t
   const expiry = await consumeQuietIntake(later, workspace, async () => assert.fail("expired input must stay out of Pi"));
   assert.equal(expiry.stage, "empty");
   assert.equal(expiry.losses.expired, 1);
+  assert.equal(spool.status().lastReportedLosses.expired, 1);
   assert.equal(spool.status().pending, 0);
 });
 
@@ -166,7 +179,9 @@ test("actual merged config disables every overlay and validates the effective gr
   const root = mkdtempSync(join(tmpdir(), "quiet-intake-config-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const control = join(root, "control");
+  const helperWorkspace = join(root, "helper");
   mkdirSync(control);
+  mkdirSync(helperWorkspace);
   const configPath = join(control, "config.yaml");
   const overlay = join(root, "instance.yaml");
   const settings = {
@@ -202,6 +217,17 @@ test("actual merged config disables every overlay and validates the effective gr
     env: { MINIME_INSTANCE_CONFIG_PATH: overlay }, stdout: line => output.push(line),
   }), 0);
   assert.deepEqual(output.map(line => JSON.parse(line)), [{ configured: false }]);
+
+  mkdirSync(base.agents.main.workspaceCwd);
+  writeFileSync(configPath, stringify({
+    ...base, agents: { ...base.agents, helper: { workspaceCwd: helperWorkspace, model: "gpt-5.5" } },
+    quietIntake: { ...settings, stateDir: join(helperWorkspace, "state") },
+  }));
+  output.length = 0;
+  assert.equal(await runCliAsync(["quiet-intake", "status", "--workspace", control], {
+    env: {}, stdout: line => output.push(line),
+  }), 1);
+  assert.deepEqual(output.map(line => JSON.parse(line)), [{ ok: false, stage: "state" }]);
 });
 
 test("pinned Pi sends a real isolated prompt through its subscription transport", t => {
@@ -219,6 +245,7 @@ test("pinned Pi sends a real isolated prompt through its subscription transport"
     "openai-codex": { type: "oauth", access: `fixture.${payload}.fixture`, refresh: "fixture", expires: Date.now() + 3600_000 },
   }), { mode: 0o600 });
   writeFileSync(join(workspace, "AGENTS.md"), "ISOLATION_MARKER_CONTEXT");
+  writeFileSync(join(profile, "APPEND_SYSTEM.md"), "ISOLATION_MARKER_APPEND_SYSTEM");
   const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
   const request = JSON.stringify({ model: "openai-codex/gpt-5.5", thinking: "off",
     input: { projectContext: "Synthetic instrument.", messages: [{ id: "fixture", date: 1, text: "Calibration succeeded." }] } });
@@ -234,7 +261,7 @@ test("pinned Pi sends a real isolated prompt through its subscription transport"
   assert.deepEqual(JSON.parse(completed.stdout), {
     facts: [{ kind: "confirmed", text: "Calibration is complete.", sources: ["fixture"] }],
   });
-  assert.deepEqual(readdirSync(profile), ["auth.json"]);
+  assert.deepEqual(readdirSync(profile).sort(), ["APPEND_SYSTEM.md", "auth.json"]);
   assert.deepEqual(readdirSync(workspace), ["AGENTS.md"]);
   writeFileSync(authFile, JSON.stringify({ "openai-codex": { type: "api_key", key: "fixture" } }));
   const rejected = run();
@@ -299,8 +326,40 @@ test("poll readiness and capture counts only describe the configured scope", asy
   assert.equal(status.pollingProcessAlive, inspectProcessStartToken(process.pid) !== undefined);
   assert.equal(status.pending, 1);
   assert.equal(new QuietIntakeSpool({ ...settings, activationSecond: now }, agent).status().pollObserved, false);
-  for (let id = 100; id <= 148; id++) spool.capture(id, now, "Synthetic sample.");
-  spool.capture(149, now, "z".repeat(2401));
+  const lock = acquireRuntimeGuard({
+    lockRoot: settings.stateDir, resources: [{ kind: "quiet-intake-state", value: settings.stateDir }],
+  });
+  const capture = spool.capture(100, now, "Accepted under contention.");
+  try { await delay(25); } finally { lock.release(); }
+  await capture;
+  const laterModel = new QuietIntakeSpool(settings, { ...agent, model: "another-model", thinking: "low" });
+  assert.ok(laterModel.snapshot().some(record => record.text === "Accepted under contention."));
+  for (let id = 101; id <= 148; id++) await spool.capture(id, now, "Synthetic sample.");
+  await spool.capture(149, now, "z".repeat(2401));
   assert.equal(spool.status().pending, 48);
   assert.equal(spool.status().losses.rejected, 3);
+});
+
+test("project context bounds a growing page and excludes code and sensitive sections", () => {
+  const page: ReturnType<typeof readManagedKnowledgeProject> = {
+    bytes: Buffer.alloc(0),
+    frontmatter: { name: "Fixture", description: "Calibration project.", type: "project" },
+    body: [
+      "Distant history.",
+      ...Array.from({ length: 800 }, (_, i) => `An earlier measurement of the fixture was recorded at station ${i}.`),
+      "## Confidential appendix", "Sensitive broader prose.", "### Nested personnel", "Sensitive nested prose.",
+      "## Project facts", "Most recent approved fact.",
+      "   ````python", "Fenced code marker one.", "```", "Fenced code marker two.",
+      "    ````", "Marker after indented false closer.", "> ````", "Marker after quoted false closer.", "````",
+      "   ~~~", "Fenced code marker three.", "~~~",
+      "- ```", "Nested fenced marker.", "  ```",
+      "    Indented code marker.", "\tTabbed code marker.", "<pre>", "HTML code marker.", "</pre>",
+      "Password is a synthetic marker.", "New fact after the code.",
+    ].join("\n"),
+  };
+  const context = quietIntakeProjectContext(page);
+  assert.ok(Buffer.byteLength(context) <= 24 * 1024);
+  assert.match(context, /Most recent approved fact/);
+  assert.match(context, /New fact after the code/);
+  assert.doesNotMatch(context, /Distant history|Sensitive|marker|Confidential/i);
 });

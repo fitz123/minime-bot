@@ -4,7 +4,8 @@ Quiet intake is off by default. Set `quietIntake` in the canonical Primary
 configuration or its local override. Instance overlays ignore this setting
 from both the base and the overlay. Use a full Primary restart for changes
 to the source, activation, destination, or digest model. Telegram binding
-reloads keep the running scope fixed.
+reloads keep the running scope fixed. Changing the digest model or thinking
+level preserves pending records for the same source and target.
 
 ```yaml
 quietIntake:
@@ -19,7 +20,7 @@ Use the configured chat-wide group binding and an existing Knowledge v2 project
 page in the intended local agent's private workspace. The group and every
 effective topic route must address that agent and require a mention or reply.
 Choose a dedicated user-owned runtime directory with an existing parent,
-outside the package, workspaces, repositories, and backups. Its mode must be
+outside the package, control workspace, all local agent workspaces, repositories, and backups. Its mode must be
 0700 and intake files use 0600. The operator controls backup exclusion and
 the target workspace's privacy.
 
@@ -32,10 +33,10 @@ have stopped.
 
 ## Verify the Primary target
 
-Use the absolute executable from the runtime resolved for **Main** and the
-effective Main control/config inputs. Resolve those from Main's deployment
-before activation. The nightly job may run via a different package selector,
-so pin this step independently of the cron runner. The examples assume the
+Use the absolute Node and package paths resolved from the exact **Main**
+service identity by the installed deployment resolver, together with that
+service's effective control/config inputs. Resolve them for the nightly
+invocation independently of the cron runner's package selector. The examples assume the
 canonical `config.yaml` in the Main control workspace and the same Pi
 subscription profile that Main uses.
 
@@ -58,7 +59,10 @@ managed project, state location, existing subscription setup and Telegram
 ordinary-message capability with `getMe`, `getChat` and `getChatMember`. Administrative
 membership or membership with privacy mode disabled qualifies. Preflight
 does not change Telegram access, start polling, send a message, or request
-model inference. [Telegram Bots FAQ](https://core.telegram.org/bots/faq#what-messages-will-my-bot-get)
+model inference. A disabled privacy flag describes the bot setting. Telegram
+can require the bot to be re-added before a changed setting takes effect
+in an existing group. Preflight leaves group membership untouched and can
+only verify the reported capability. [Telegram Bot Features](https://core.telegram.org/bots/features#privacy-mode)
 
 After the authorized full restart, verify the Main executable and effective
 config, and check `pollObserved` and `pollingProcessAlive` in `status`. The
@@ -71,7 +75,7 @@ is needed. Status prints counts, readiness, and bounded loss indicators.
 ## Existing Main nightly job
 
 Run one quiet intake step in the existing **private Main nightly workflow**,
-using its fixed Main executable and config. Leave the job's existing
+using the executable and config resolved for Main. Leave the job's existing
 schedule and runner selector in place.
 
 ```sh
@@ -84,14 +88,17 @@ Check the command's exit status. On nonzero, report a short sanitized
 failure in the existing private report and make its final nonempty line
 exactly `[[MINIME_CRON_UNRESOLVED_V1]]`. That is the existing nightly LLM
 cron failure signal. For diagnosis, an operator can run `status`; it reports
-bounded expiry, rejection, and error counts before consumption acknowledges
-them. A direct operator `consume` invocation prints only a bounded stage
+pending `losses` and the most recent nonzero `lastReportedLosses` after
+consumption acknowledges them. The retained counters contain no source or
+model content. A direct operator `consume` invocation prints only a bounded stage
 and counts. The nightly parent needs only the status code.
 
 The poller takes new identified human text, captions, and supported text
 in the current rich message. Addressed messages also use their existing
 conversation path. Ordinary messages in this group bypass draft, preview,
-session and media handling. Bot commands still use their authorized handlers.
+session and media handling. Authorized local commands still use their
+existing handlers. A bare Telegram command contributes no source prose.
+For other leading commands, only the following prose is eligible.
 Bot senders, anonymous/chat senders, automatic forwards, media without text,
 edits and deletions are outside intake. Parent content, quotes, forward
 metadata and attachments stay outside the intake record. Telegram pending
@@ -103,15 +110,29 @@ The spool holds up to 48 pending messages of at most 2,400 UTF-8 bytes each
 and 192 total records including short-lived redelivery receipts. Records
 expire 72 hours after the Telegram timestamp. The first received copy wins.
 Expired, oversized, unreadable and over-capacity input has bounded loss
-diagnostics. Spool failures leave addressed conversation routing available.
+diagnostics. A brief state-lock conflict is retried in the poller before it
+advances the Telegram offset. Persistent capture failures leave addressed
+conversation routing available and produce a bounded warning and error
+count when state can be written.
 
-The nightly step sends the current batch and project context (up to 24 KiB of eligible prose) to the
-destination agent model through the package's pinned Pi runtime using the
-existing subscription. The isolated process runs with an in-memory session
-and tools, extensions and ambient context disabled. It synthesizes only
-supported new project facts and checks citations against the batch. The
-managed writer appends attributed facts to the existing page and verifies
-the write before removing raw records. Persisted source receipts allow
-crash replay without another append. An explicit no-facts result also
-settles the batch. Failed batches remain eligible until expiry. The intake
-creates no raw Knowledge archive.
+The nightly step sends eligible batch prose and up to 24 KiB of project
+context to the destination agent model through the package's pinned Pi
+runtime and existing subscription. The context favors recent eligible prose.
+Older material outside that window may fall outside semantic deduplication.
+The projection omits fenced and indented code, sensitive sections and
+recognizable credential or identifier lines. Telegram code and spoiler
+formatting is excluded from synthesis. The isolated Pi process uses an
+in-memory session with tools, extensions, ambient context and appended
+profile instructions disabled.
+
+The model distinguishes plans, proposals, confirmations, and corrections
+and cites source IDs in the batch. A result at the 12-fact limit, or an
+explicit overflow response, signals a `coverage` failure and retains the
+batch until retry or expiry. An under-limit result uses the bounded context
+and available evidence, with no claim of exhaustive coverage.
+
+The managed writer appends attributed facts to the existing page and
+verifies the write before removing raw records. Persisted source receipts
+allow crash replay without another append. An explicit no-facts result or
+a batch with zero eligible prose also settles the batch. Failed batches
+remain eligible until expiry. The intake creates no raw Knowledge archive.

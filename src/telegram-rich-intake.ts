@@ -30,6 +30,7 @@ export function extractRichIntake(direct?: RichMessage, parent?: RichMessage, te
       }
       return parts.join("");
     }
+    if (textOnly && (text.type === "code" || text.type === "spoiler")) return "";
     if (text.type === "url") return richText(text.text, depth + 1) + (textOnly ? "" : bound(` (${text.url})`));
     if ("text" in text) return richText(text.text, depth + 1);
     if (text.type === "custom_emoji") return bound(text.alternative_text);
@@ -42,6 +43,7 @@ export function extractRichIntake(direct?: RichMessage, parent?: RichMessage, te
     const result: string[] = [];
     for (const block of items) {
       if (--nodes < 0 || --blockBudget < 0 || remaining <= 0) { result.push(marker("[Rich content limit]")); break; }
+      if (textOnly && block.type === "pre") continue;
       let text = "";
       switch (block.type) {
         case "paragraph": case "heading": case "pre": case "footer": case "expandable_blockquote": case "pullquote":

@@ -1,4 +1,4 @@
-import { validateQuietIntakeStateLocation } from "./quiet-intake-config.js";
+import { localAgentWorkspaceRoots, validateQuietIntakeStateLocation } from "./quiet-intake-config.js";
 import { QuietIntakeSpool } from "./quiet-intake-spool.js";
 import { loadConfig } from "./config.js";
 import { formatFastCommandError, formatFastStatusLine, handleFastCommand } from "./codex-fast.js";
@@ -795,13 +795,23 @@ export function createTelegramBot(
     lastSpoolWarning = Date.now();
     log.warn("quiet-intake", "Quiet intake state or capture error");
   };
+  let deferredCaptureErrors = 0;
+  const flushCaptureErrors = () => {
+    if (spool && deferredCaptureErrors) {
+      spool.recordCaptureErrors(deferredCaptureErrors);
+      deferredCaptureErrors = 0;
+    }
+  };
   const cleanQuietIntake = () => {
-    try { spool?.cleanup(); } catch { warnQuietIntake(); }
+    try {
+      spool?.cleanup();
+      flushCaptureErrors();
+    } catch { warnQuietIntake(); }
   };
   if (quietIntake) {
     try {
       const agent = config.agents[quietIntake.agentId];
-      validateQuietIntakeStateLocation(quietIntake, [...(opts?.quietIntakeStateRoots ?? []), agent.workspaceCwd]);
+      validateQuietIntakeStateLocation(quietIntake, [...(opts?.quietIntakeStateRoots ?? []), ...localAgentWorkspaceRoots(config.agents)]);
       spool = new QuietIntakeSpool(quietIntake, agent);
       cleanQuietIntake();
       setInterval(cleanQuietIntake, 60_000).unref();
@@ -946,14 +956,19 @@ export function createTelegramBot(
     }
     const captureFailed = () => {
       warnQuietIntake();
-      try { spool?.recordCaptureError(); } catch { /* A state failure is already signaled by the warning. */ }
+      deferredCaptureErrors = Math.min(9999, deferredCaptureErrors + 1);
+      try { flushCaptureErrors(); } catch { /* The timer retries once state is writable. */ }
     };
     if (message.from?.is_bot === false && Number.isSafeInteger(message.from.id) && message.from.id > 0
-      && !message.sender_chat && !message.is_automatic_forward
-      && !message.entities?.some(entity => entity.type === "bot_command" && entity.offset === 0)) {
+      && !message.sender_chat && !message.is_automatic_forward) {
       try {
-        const text = (message.text ?? message.caption ?? extractRichIntake(message.rich_message, undefined, true).text).trim();
-        if (text) spool?.capture(message.message_id, message.date, text);
+        const entities = message.entities ?? message.caption_entities ?? [];
+        const command = entities.find(entity => entity.type === "bot_command" && entity.offset === 0);
+        const text = (message.text ?? message.caption ?? extractRichIntake(message.rich_message, undefined, true).text)
+          .slice(command?.length ?? 0).trimEnd();
+        if (text.trim() && !entities.some(entity => entity.type === "code" || entity.type === "pre" || entity.type === "spoiler")) {
+          await spool?.capture(message.message_id, message.date, command ? text.trimStart() : text);
+        }
       } catch { captureFailed(); }
     }
     const binding = resolveBinding(message.chat.id, getBindings(), message.message_thread_id);

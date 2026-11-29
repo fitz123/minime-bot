@@ -3,8 +3,9 @@ import {
   lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { quietIntakeScope, type QuietIntakeConfig } from "./quiet-intake-config.js";
-import { acquireRuntimeGuard, inspectProcessStartToken } from "./runtime-guard.js";
+import { acquireRuntimeGuard, inspectProcessStartToken, StartupConflictError } from "./runtime-guard.js";
 import type { AgentConfig } from "./types.js";
 
 export const QUIET_INTAKE_TTL_SECONDS = 72 * 60 * 60;
@@ -103,8 +104,8 @@ export class QuietIntakeSpool {
     }
   }
 
-  private losses(): QuietIntakeLosses {
-    const value = JSON.parse(this.read("losses.json", 256) ?? "{}") as Partial<QuietIntakeLosses> | null;
+  private losses(name = "losses.json"): QuietIntakeLosses {
+    const value = JSON.parse(this.read(name, 256) ?? "{}") as Partial<QuietIntakeLosses> | null;
     const counters = noLosses();
     for (const key of LOSS_KEYS) {
       const count = value?.[key];
@@ -150,7 +151,21 @@ export class QuietIntakeSpool {
     return entries;
   }
 
-  capture(messageId: number, date: number, text: string): void {
+  async capture(messageId: number, date: number, text: string): Promise<void> {
+    // The poller awaits this bounded retry before grammY advances its offset.
+    // The nightly process holds the state lock only for synchronous file work.
+    for (const wait of [15, 30, 60, 120, 0]) {
+      try {
+        this.captureOnce(messageId, date, text);
+        return;
+      } catch (error) {
+        if (!(error instanceof StartupConflictError) || !wait) throw error;
+        await delay(wait);
+      }
+    }
+  }
+
+  private captureOnce(messageId: number, date: number, text: string): void {
     if (Number.isSafeInteger(date) && date <= this.settings.activationSecond) return;
     this.withState(() => {
       const now = this.now();
@@ -174,8 +189,8 @@ export class QuietIntakeSpool {
     });
   }
 
-  recordCaptureError(): void {
-    this.withState(() => this.addLosses({ error: 1 }));
+  recordCaptureErrors(count: number): void {
+    this.withState(() => this.addLosses({ error: count }));
   }
 
   cleanup(): void {
@@ -205,7 +220,10 @@ export class QuietIntakeSpool {
       const pollObserved = poll?.scope === this.scope;
       const pollingProcessAlive = !!(pollObserved && poll?.start && Number.isSafeInteger(poll.pid)
         && poll.pid > 0 && inspectProcessStartToken(poll.pid) === poll.start);
-      return { pollObserved, pollingProcessAlive, pending, settled: entries.length - pending, losses: this.losses() };
+      return {
+        pollObserved, pollingProcessAlive, pending, settled: entries.length - pending,
+        losses: this.losses(), lastReportedLosses: this.losses("last-losses.json"),
+      };
     });
   }
 
@@ -237,7 +255,10 @@ export class QuietIntakeSpool {
         }
       }
       const losses = this.losses();
-      this.remove("losses.json");
+      if (LOSS_KEYS.some(key => losses[key] > 0)) {
+        this.put("last-losses.json", losses);
+        this.remove("losses.json");
+      }
       return losses;
     });
   }
