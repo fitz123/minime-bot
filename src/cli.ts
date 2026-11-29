@@ -83,6 +83,7 @@ const HELP_TEXT = `Usage:
   minime-bot --help
   minime-bot config validate --workspace <path>
   minime-bot workspace validate --workspace <path>
+  minime-bot quiet-intake status|preflight|consume --workspace <path>
   minime-bot worker-lane adopt|rollback --workspace <path> --agent <id> --lane <session-store-key>
   minime-bot knowledge search --workspace <agent-workspace> --query <q> [--variant <q> ...] [--scope auto|default|diary|all] [--json]
   minime-bot knowledge get --workspace <agent-workspace> --path <relpath> [--from N] [--lines N]
@@ -895,12 +896,19 @@ export async function runCliAsync(
   } catch {
     return runCli(argv, options);
   }
-  if (parsed.help || parsed.command[0] !== "worker-lane") return runCli(argv, options);
+  if (parsed.help || !["worker-lane", "quiet-intake"].includes(parsed.command[0])) return runCli(argv, options);
 
   const stdout = options.stdout ?? ((text: string) => process.stdout.write(text));
   const stderr = options.stderr ?? ((text: string) => process.stderr.write(text));
   try {
-    const [, action, ...args] = parsed.command;
+    const [scope, action, ...args] = parsed.command;
+    if (scope === "quiet-intake") {
+      if (args.length || (action !== "status" && action !== "preflight" && action !== "consume")) {
+        throw new CliUsageError("quiet-intake requires status, preflight or consume");
+      }
+      const { runQuietIntakeCommand } = await import("./quiet-intake-cli.js");
+      return await runQuietIntakeCommand(action, resolveForCli(parsed, options), stdout, options.env);
+    }
     const agentIndex = args.indexOf("--agent");
     const laneIndex = args.indexOf("--lane");
     if ((action !== "adopt" && action !== "rollback") || args.length !== 4

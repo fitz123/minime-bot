@@ -56,6 +56,7 @@
     "scripts/start-bot.sh",
     "telegram-bot.plist.example",
     "docs/launchd-operations.md",
+    "docs/quiet-intake.md",
     "docs/monitoring.md",
     "docs/collaboration.md",
     "examples/monitoring/*",

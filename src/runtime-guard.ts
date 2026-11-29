@@ -172,7 +172,8 @@ export function preflightMediaRoot(
 
 export type RuntimeResource =
   | { kind: "media"; value: string }
-  | { kind: "telegram"; value: string };
+  | { kind: "telegram"; value: string }
+  | { kind: "quiet-intake-digest" | "quiet-intake-state"; value: string };
 
 /** Build resource identifiers without retaining the raw Telegram token. */
 export function runtimeGuardResources(mediaRoot: string, telegramToken?: string): RuntimeResource[] {

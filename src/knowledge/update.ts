@@ -71,6 +71,7 @@ export interface KnowledgeUpdateDeps {
   getProcessIdentity?: (pid: number) => string | undefined;
   refreshSearchBackend?: (layout: ResolvedKnowledgeV2Layout) => void;
   archivePrecondition?: KnowledgeArchivePrecondition;
+  appendPrecondition?: { expectedSourceBytes: Buffer };
 }
 
 interface KnowledgeUpdateSuccessBase {
@@ -134,6 +135,8 @@ export interface ParsedPage {
 interface AtomicWrite {
   path: string;
   content: string;
+  mode?: number;
+  expectedSourceBytes?: Buffer;
 }
 
 interface AtomicWritePlan extends AtomicWrite {
@@ -678,6 +681,29 @@ function formatFrontmatter(frontmatter: KnowledgePageFrontmatter): string {
     }
   }
   return stringifyYaml(ordered).trimEnd();
+}
+
+/** Read an existing managed project for an optimistic append. */
+export function readManagedKnowledgeProject(agentWorkspaceRoot: string, path: string): {
+  bytes: Buffer; body: string; frontmatter: KnowledgePageFrontmatter;
+} {
+  const layout = resolveKnowledgeLayout(agentWorkspaceRoot);
+  const page = parseManagedKnowledgePagePath(path);
+  if (layout.kind !== "v2" || !("type" in page) || page.type !== "project" || page.relPath !== path) {
+    throw new Error("Existing managed Knowledge project required");
+  }
+  const target = assertTargetPath(layout, page.relPath, "project", defaultFs);
+  if (typeof target !== "string" || !lstatSync(target).isFile()) {
+    throw new Error("Existing managed Knowledge project required");
+  }
+  const bytes = readFileSync(target);
+  const markdown = bytes.toString("utf8");
+  if (!Buffer.from(markdown).equals(bytes)) throw new Error("Invalid managed Knowledge project encoding");
+  const parsed = parseMarkdownFrontmatter(markdown);
+  if (isUpdateFailure(parsed)) throw new Error("Invalid managed Knowledge project");
+  const frontmatter = validateKnowledgePageFrontmatter(parsed.frontmatter, "project");
+  if (isUpdateFailure(frontmatter)) throw new Error("Invalid managed Knowledge project");
+  return { bytes, body: parsed.body, frontmatter };
 }
 
 export function formatKnowledgePage(frontmatter: KnowledgePageFrontmatter, body: string): string {
@@ -1304,9 +1330,12 @@ function atomicWriteFiles(writes: AtomicWrite[], fs: KnowledgeUpdateFs): AtomicW
   try {
     for (const plan of plans) {
       fs.mkdirSync(dirname(plan.path), { recursive: true });
-      fs.writeFileSync(plan.tempPath, plan.content, { encoding: "utf8" });
+      fs.writeFileSync(plan.tempPath, plan.content, { encoding: "utf8", mode: plan.mode });
     }
     for (const plan of plans) {
+      if (plan.expectedSourceBytes && !fs.readFileSync(plan.path).equals(plan.expectedSourceBytes)) {
+        throw new Error("The managed project changed before append.");
+      }
       fs.renameSync(plan.tempPath, plan.path);
       plan.committed = true;
     }
@@ -1554,6 +1583,12 @@ function executeWriteRequest(
     }
   }
 
+  const append = deps.appendPrecondition;
+  if (append && (request.operation !== "update" || request.type !== "project" ||
+    !fs.readFileSync(absPath).equals(append.expectedSourceBytes))) {
+    return failure("rejected", "append-precondition-changed", "The managed project changed before append.");
+  }
+
   const beforePages = collectKnowledgePages(layout, fs);
   if (isUpdateFailure(beforePages)) {
     return beforePages;
@@ -1580,14 +1615,20 @@ function executeWriteRequest(
     undefined,
     deps.now?.() ?? new Date(),
   );
-  const plans = atomicWriteFiles(
-    [
-      { path: absPath, content: formatKnowledgePage(request.frontmatter, request.body) },
-      { path: layout.paths.indexPath, content: generateKnowledgeIndex(nextPages) },
-      { path: layout.paths.logPath, content: logContent },
-    ],
-    fs,
-  );
+  const pageWrite = {
+    path: absPath,
+    mode: append ? fs.lstatSync(absPath).mode & 0o777 : undefined,
+    expectedSourceBytes: append?.expectedSourceBytes,
+    content: append
+      ? append.expectedSourceBytes.toString("utf8") + request.body
+      : formatKnowledgePage(request.frontmatter, request.body),
+  };
+  const metadataWrites = [
+    { path: layout.paths.indexPath, content: generateKnowledgeIndex(nextPages) },
+    { path: layout.paths.logPath, content: logContent },
+  ];
+  // The page contains the replay receipt. Publish it after the managed metadata.
+  const plans = atomicWriteFiles(append ? [...metadataWrites, pageWrite] : [pageWrite, ...metadataWrites], fs);
   let refreshAttempted = false;
   try {
     const invariantProblem = verifyIndexInvariants(layout, request.relPath, 1, fs);

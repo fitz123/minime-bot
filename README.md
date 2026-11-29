@@ -145,6 +145,9 @@ Discord output and unconsumed standalone attachments retain ordinary delivery.
 See [Telegram rich agent answers](docs/telegram-rich-messages.md) for the inline
 photo contract, literal handling, incoming vision inputs and limits.
 
+Primary can enable [quiet intake](docs/quiet-intake.md) for one Telegram group
+and one existing private Knowledge project.
+
 In Telegram DMs, text-only native `sendRichMessageDraft` previews use one stable
 nonzero draft ID. They show the latest bounded source blocks, retaining source
 fence context when displaying a code tail. Identical projected previews are
