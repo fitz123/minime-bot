@@ -1,3 +1,4 @@
+import { redactQuietIntakeText } from "./quiet-intake-prose.js";
 import { localAgentWorkspaceRoots, validateQuietIntakeStateLocation } from "./quiet-intake-config.js";
 import { QuietIntakeSpool } from "./quiet-intake-spool.js";
 import { loadConfig } from "./config.js";
@@ -963,12 +964,22 @@ export function createTelegramBot(
       && !message.sender_chat && !message.is_automatic_forward) {
       try {
         const entities = message.entities ?? message.caption_entities ?? [];
-        const command = entities.find(entity => entity.type === "bot_command" && entity.offset === 0);
-        const text = (message.text ?? message.caption ?? extractRichIntake(message.rich_message, undefined, true).text)
-          .slice(command?.length ?? 0).trimEnd();
-        if (text.trim() && !entities.some(entity => entity.type === "code" || entity.type === "pre" || entity.type === "spoiler")) {
-          await spool?.capture(message.message_id, message.date, command ? text.trimStart() : text);
+        const source = message.text ?? message.caption ?? extractRichIntake(message.rich_message, undefined, true).text;
+        const spans = entities.filter(entity => (entity.type === "bot_command" && entity.offset === 0)
+          || ["phone_number", "email", "mention", "text_mention", "url", "code", "pre", "spoiler"].includes(entity.type))
+          .sort((a, b) => a.offset - b.offset);
+        let offset = 0;
+        let projected = "";
+        for (const span of spans) {
+          if (span.offset > offset) projected += source.slice(offset, span.offset);
+          if (span.offset + span.length > offset && span.type !== "bot_command") {
+            projected += source.slice(Math.max(offset, span.offset), span.offset + span.length).replace(/[^\n]+/g, " ");
+          }
+          offset = Math.max(offset, span.offset + span.length);
         }
+        const redacted = redactQuietIntakeText(projected + source.slice(offset)).trimEnd();
+        const text = spans[0]?.type === "bot_command" ? redacted.trimStart() : redacted;
+        if (text.trim()) await spool?.capture(message.message_id, message.date, text);
       } catch { captureFailed(); }
     }
     const binding = resolveBinding(message.chat.id, getBindings(), message.message_thread_id);

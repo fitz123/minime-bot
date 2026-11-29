@@ -37,9 +37,21 @@ function missing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException).code === "ENOENT";
 }
 
+export async function retryQuietIntakeLock<T>(action: () => T): Promise<T> {
+  for (const wait of [15, 30, 60, 120]) {
+    try { return action(); }
+    catch (error) {
+      if (!(error instanceof StartupConflictError)) throw error;
+      await delay(wait);
+    }
+  }
+  return action();
+}
+
 export class QuietIntakeSpool {
   private readonly scope: string;
   private readonly root: string;
+  private readonly startToken = inspectProcessStartToken(process.pid);
 
   constructor(
     readonly settings: QuietIntakeConfig,
@@ -60,6 +72,7 @@ export class QuietIntakeSpool {
     return acquireRuntimeGuard({
       lockRoot: this.root, resources: [{ kind, value: this.root }],
       recordMetric: () => {}, writeLog: () => {},
+      processStartToken: pid => pid === process.pid ? this.startToken : inspectProcessStartToken(pid),
     });
   }
 
@@ -152,17 +165,7 @@ export class QuietIntakeSpool {
   }
 
   async capture(messageId: number, date: number, text: string): Promise<void> {
-    // The poller awaits this bounded retry before grammY advances its offset.
-    // The nightly process holds the state lock only for synchronous file work.
-    for (const wait of [15, 30, 60, 120, 0]) {
-      try {
-        this.captureOnce(messageId, date, text);
-        return;
-      } catch (error) {
-        if (!(error instanceof StartupConflictError) || !wait) throw error;
-        await delay(wait);
-      }
-    }
+    await retryQuietIntakeLock(() => this.captureOnce(messageId, date, text));
   }
 
   private captureOnce(messageId: number, date: number, text: string): void {
@@ -181,9 +184,17 @@ export class QuietIntakeSpool {
       const name = `${digest(`${this.settings.chatId}:${messageId}`)}.json`;
       const entries = this.inspect();
       if (entries.has(name)) return;
-      if (entries.size >= MAX_RECORDS || [...entries.values()].filter(entry => entry.text !== undefined).length >= MAX_PENDING) {
+      if ([...entries.values()].filter(entry => entry.scope === this.scope && entry.text !== undefined).length >= MAX_PENDING) {
         this.addLosses({ rejected: 1 });
         return;
+      }
+      if (entries.size >= MAX_RECORDS) {
+        const inactive = [...entries].filter(([, entry]) => entry.scope !== this.scope)
+          .sort(([, left], [, right]) => Number(left.text !== undefined) - Number(right.text !== undefined)
+            || left.date - right.date)[0];
+        if (!inactive || inactive[1].text !== undefined) this.addLosses({ rejected: 1 });
+        if (!inactive) return;
+        this.remove(inactive[0]);
       }
       this.put(name, { scope: this.scope, date, order: messageId, text });
     });
@@ -199,12 +210,12 @@ export class QuietIntakeSpool {
 
   observePoll(): void {
     this.withState(() => this.put("poll.json", {
-      scope: this.scope, pid: process.pid, start: inspectProcessStartToken(process.pid),
+      scope: this.scope, pid: process.pid, start: this.startToken,
     }));
   }
 
   pollMatches(): boolean {
-    return this.withState(() => this.readPoll()?.scope === this.scope);
+    return this.isPollProcessAlive(this.withState(() => this.readPoll()));
   }
 
   private readPoll(): { scope: string; pid: number; start?: string } | undefined {
@@ -212,19 +223,21 @@ export class QuietIntakeSpool {
     return raw === undefined ? undefined : JSON.parse(raw);
   }
 
+  private isPollProcessAlive(poll: ReturnType<QuietIntakeSpool["readPoll"]>): boolean {
+    return !!(poll?.scope === this.scope && poll.start && Number.isSafeInteger(poll.pid) && poll.pid > 0
+      && (poll.pid === process.pid ? this.startToken : inspectProcessStartToken(poll.pid)) === poll.start);
+  }
+
   status() {
-    return this.withState(() => {
+    const { poll, ...counts } = this.withState(() => {
       const entries = [...this.inspect().values()].filter(entry => entry.scope === this.scope);
       const pending = entries.filter(entry => entry.text !== undefined).length;
-      const poll = this.readPoll();
-      const pollObserved = poll?.scope === this.scope;
-      const pollingProcessAlive = !!(pollObserved && poll?.start && Number.isSafeInteger(poll.pid)
-        && poll.pid > 0 && inspectProcessStartToken(poll.pid) === poll.start);
       return {
-        pollObserved, pollingProcessAlive, pending, settled: entries.length - pending,
+        poll: this.readPoll(), pending, settled: entries.length - pending,
         losses: this.losses(), lastReportedLosses: this.losses("last-losses.json"),
       };
     });
+    return { ...counts, pollObserved: poll?.scope === this.scope, pollingProcessAlive: this.isPollProcessAlive(poll) };
   }
 
   withDigest<T>(action: () => Promise<T>): Promise<T> {
@@ -243,7 +256,7 @@ export class QuietIntakeSpool {
         : []));
   }
 
-  settle(records: readonly QuietIntakeRecord[]): QuietIntakeLosses {
+  settle(records: readonly QuietIntakeRecord[], rejected = 0): void {
     return this.withState(() => {
       for (const record of records) {
         const name = `${record.id}.json`;
@@ -254,6 +267,12 @@ export class QuietIntakeSpool {
           this.put(name, { scope: this.scope, date: entry.date });
         }
       }
+      if (rejected > 0) this.addLosses({ rejected });
+    });
+  }
+
+  reportLosses(): QuietIntakeLosses {
+    return this.withState(() => {
       const losses = this.losses();
       if (LOSS_KEYS.some(key => losses[key] > 0)) {
         this.put("last-losses.json", losses);

@@ -78,7 +78,7 @@ test("real grammY routing to a private spool and managed project write", async t
   });
   const deliver = (id: number, extra: Record<string, unknown>, chatId = group) =>
     bot.handleUpdate({ update_id: id, message: message(id, extra, chatId) } as Update);
-  await deliver(1, { caption: "The synthetic instrument is calibrated.", photo: [{ file_id: "fixture-photo" }] });
+  await deliver(1, { caption: "Node.js calibration reached 95% accuracy … ✅. Cost was $5/day.", photo: [{ file_id: "fixture-photo" }] });
   await deliver(1, { text: "Changed redelivery." });
   await deliver(2, { text: "Cutoff", date: now - 30 });
   await deliver(3, { rich_message: { blocks: [{ type: "photo", photo: [{ file_id: "fixture-photo" }] }] } });
@@ -101,7 +101,13 @@ test("real grammY routing to a private spool and managed project write", async t
   await deliver(21, { text: "/fixture A calibration note.", entities: [{ type: "bot_command", offset: 0, length: 8 }] });
   await deliver(22, { text: "Spoiler marker", entities: [{ type: "spoiler", offset: 0, length: 14 }] });
   await deliver(23, { text: "password: marker\nA safe sample.\n    Hidden indentation." });
-  assert.equal(spool.status().pending, 5);
+  const phone = "+44 7700 900123";
+  const phoneSource = `📞 Calibration is booked for 2026-12-05. Reach me at ${phone}.`;
+  await deliver(24, { text: phoneSource, entities: [{ type: "phone_number", offset: phoneSource.indexOf(phone), length: phone.length }] });
+  await deliver(25, { text: "```\nOnly legacy filtered code.\n```" });
+  assert.equal(spool.status().pending, 7);
+  assert.ok(spool.snapshot().some(record => record.text.includes("2026-12-05")));
+  assert.ok(spool.snapshot().every(record => !record.text.includes(phone) && !record.text.includes("password: marker")));
   assert.equal(calls.filter(call => call === "sendMessage").length, 1);
   t.mock.timers.tick(5000);
   for (let i = 0; i < 10; i++) await new Promise<void>(resolve => setImmediate(resolve));
@@ -113,18 +119,7 @@ test("real grammY routing to a private spool and managed project write", async t
   for (const name of readdirSync(settings.stateDir).filter(name => name.endsWith(".json"))) {
     assert.equal(statSync(join(settings.stateDir, name)).mode & 0o777, 0o600);
   }
-  const invalid = await consumeQuietIntake(spool, workspace, async () => JSON.stringify({
-    facts: [{ kind: "confirmed", text: "Unsafe https://example.test", sources: ["unknown"] }],
-  }));
-  assert.equal(invalid.stage, "response");
-  assert.equal(readFileSync(pagePath, "utf8"), original);
-  assert.equal(spool.status().pending, 5);
   const beforeCommit = spool.snapshot().map(record => [record.id, readFileSync(join(settings.stateDir, record.id + ".json"))] as const);
-  for (const response of ['{"overflow":true}', JSON.stringify({ facts: Array(12).fill({}) })]) {
-    const capacity = await consumeQuietIntake(spool, workspace, async () => response);
-    assert.equal(capacity.stage, "coverage");
-    assert.equal(spool.status().pending, 5);
-  }
   const concurrent = await consumeQuietIntake(spool, workspace, async input => {
     const ongoing = consumeQuietIntake(spool, workspace, async () => assert.fail("second digest used Pi"));
     assert.equal((await ongoing).stage, "spool");
@@ -133,28 +128,47 @@ test("real grammY routing to a private spool and managed project write", async t
   });
   assert.equal(concurrent.stage, "write");
   assert.equal(readFileSync(pagePath, "utf8"), original + "\nConcurrent edit.\n");
-  assert.equal(spool.status().pending, 5);
+  assert.equal(spool.status().pending, 7);
   const applied = await consumeQuietIntake(spool, workspace, async input => {
     assert.match(input.projectContext, /Existing plan/);
-    assert.deepEqual(input.messages.map(item => item.text), [
-      "The synthetic instrument is calibrated.", "addressed", "A direct rich reply.", "A calibration note.", "A safe sample.",
+    assert.deepEqual(input.messages.slice(0, 5).map(item => item.text), [
+      "Node.js calibration reached 95% accuracy … ✅. Cost was $5/day.", "addressed", "A direct rich reply.", "A calibration note.", "A safe sample.",
     ]);
-    return JSON.stringify({ facts: [{ kind: "confirmed", text: "Instrument calibration is complete.", sources: [input.messages[0].id] }] });
+    assert.equal(input.messages.length, 6);
+    assert.match(input.messages[5].text, /2026-12-05/);
+    assert.doesNotMatch(JSON.stringify(input), /7700|legacy filtered code|password/);
+    const sources = [input.messages[0].id];
+    return JSON.stringify({ facts: [
+      { kind: "confirmed", text: "Instrument calibration is complete.", sources },
+      { kind: "confirmed", text: "Open beta starts in March.", sources },
+      { kind: "plan", text: "The team will address the login bug first.", sources },
+      { kind: "confirmed", text: "Pilot reached 95% accuracy.", sources },
+      { kind: "confirmed", text: "Passed.", sources },
+      { kind: "confirmed", text: "Passed.", sources },
+      { kind: "confirmed", text: "Unsafe https://example.test", sources },
+      { kind: "confirmed", text: "Mismatched source.", sources: ["fixture"] },
+    ] });
   });
   assert.equal(applied.stage, "committed");
   assert.equal(applied.losses.error, 1);
+  assert.equal(applied.losses.rejected, 3);
   assert.equal(spool.status().lastReportedLosses.error, 1);
   const updated = readFileSync(pagePath, "utf8");
   assert.ok(updated.startsWith(original + "\nConcurrent edit.\n"));
   assert.equal(statSync(pagePath).mode & 0o777, 0o600);
   assert.match(updated, /Instrument calibration is complete/);
+  assert.match(updated, /Open beta starts in March/);
+  assert.match(updated, /address the login bug first/);
+  assert.match(updated, /95% accuracy/);
+  assert.equal(updated.match(/Passed\./g)?.length, 1);
+  assert.doesNotMatch(updated, /example.test|Mismatched source/);
   assert.match(readFileSync(join(workspace, "wiki/log.md"), "utf8"), /update wiki\/pages\/project\/fixture\.md/);
   assert.equal(spool.status().pending, 0);
   await deliver(1, { text: "Late redelivery" });
   assert.equal(spool.status().pending, 0);
   for (const [id, bytes] of beforeCommit) writeFileSync(join(settings.stateDir, id + ".json"), bytes);
   const replay = await consumeQuietIntake(spool, workspace, async () => assert.fail("receipt must prevent replay"));
-  assert.equal(replay.processed, 5);
+  assert.equal(replay.processed, 7);
   assert.equal(readFileSync(pagePath, "utf8"), updated);
   await deliver(13, { text: "Already known calibration." });
   const noFacts = await consumeQuietIntake(spool, workspace, async input => {
@@ -338,6 +352,21 @@ test("poll readiness and capture counts only describe the configured scope", asy
   await spool.capture(149, now, "z".repeat(2401));
   assert.equal(spool.status().pending, 48);
   assert.equal(spool.status().losses.rejected, 3);
+  const newScope = new QuietIntakeSpool({ ...settings, projectPage: "wiki/pages/project/other.md" }, agent);
+  assert.equal(newScope.status().pending, 0);
+  await newScope.capture(150, now, "New scope sample.");
+  assert.equal(newScope.status().pending, 1);
+  const example = JSON.parse(readFileSync(join(settings.stateDir, spool.snapshot()[0].id + ".json"), "utf8"));
+  for (let i = 0; i < 143; i++) {
+    writeFileSync(join(settings.stateDir, i.toString(16).padStart(64, "0") + ".json"),
+      JSON.stringify({ scope: example.scope, date: now }), { mode: 0o600 });
+  }
+  await newScope.capture(151, now, "New scope reclaims a receipt.");
+  assert.equal(newScope.status().pending, 2);
+  assert.equal(readdirSync(settings.stateDir).filter(name => /^[a-f0-9]{64}\.json$/.test(name)).length, 192);
+  writeFileSync(join(settings.stateDir, "poll.json"), JSON.stringify({ scope: example.scope, pid: process.pid, start: "stale" }));
+  assert.equal(spool.status().pollObserved, true);
+  assert.equal(spool.pollMatches(), false);
 });
 
 test("project context bounds a growing page and excludes code and sensitive sections", () => {
@@ -349,17 +378,59 @@ test("project context bounds a growing page and excludes code and sensitive sect
       ...Array.from({ length: 800 }, (_, i) => `An earlier measurement of the fixture was recorded at station ${i}.`),
       "## Confidential appendix", "Sensitive broader prose.", "### Nested personnel", "Sensitive nested prose.",
       "## Project facts", "Most recent approved fact.",
+      "    ```", "    Indented literal fence marker.", "", "```", "Real fenced marker after indented code.", "```",
       "   ````python", "Fenced code marker one.", "```", "Fenced code marker two.",
       "    ````", "Marker after indented false closer.", "> ````", "Marker after quoted false closer.", "````",
       "   ~~~", "Fenced code marker three.", "~~~",
       "- ```", "Nested fenced marker.", "  ```",
       "    Indented code marker.", "\tTabbed code marker.", "<pre>", "HTML code marker.", "</pre>",
-      "Password is a synthetic marker.", "New fact after the code.",
+      "Password is a synthetic marker.", "**Password**: structural marker.",
+      "Inline sample ``inline code marker`` was omitted.", "New fact after the code.",
     ].join("\n"),
   };
   const context = quietIntakeProjectContext(page);
   assert.ok(Buffer.byteLength(context) <= 24 * 1024);
   assert.match(context, /Most recent approved fact/);
   assert.match(context, /New fact after the code/);
-  assert.doesNotMatch(context, /Distant history|Sensitive|marker|Confidential/i);
+  assert.deepEqual(context.split("\n").filter(line => /Distant history|Sensitive|marker|Confidential/i.test(line)), []);
+});
+
+test("a bounded oldest-first digest isolates overflow and preserves unprocessed records", async t => {
+  const root = mkdtempSync(join(tmpdir(), "quiet-intake-chunk-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const workspace = join(root, "agent");
+  const pagePath = join(workspace, projectPage);
+  mkdirSync(dirname(pagePath), { recursive: true });
+  writeFileSync(join(workspace, "wiki/schema.md"), generateKnowledgeV2Schema());
+  writeFileSync(join(workspace, "wiki/index.md"), "# Index\n");
+  writeFileSync(pagePath, formatKnowledgePage({ name: "Fixture", description: "Synthetic project.", type: "project" }, "# Fixture\n"));
+  const now = Math.floor(Date.now() / 1000);
+  const spool = new QuietIntakeSpool({
+    chatId: group, agentId: "main", projectPage, stateDir: join(root, "spool"), activationSecond: now - 1,
+  }, { id: "main", workspaceCwd: workspace, model: "fixture" }, () => now);
+  for (let i = 1; i <= 12; i++) await spool.capture(i, now, `Sample ${i}.`);
+
+  const calls: number[][] = [];
+  const first = await consumeQuietIntake(spool, workspace, async ({ messages }) => {
+    const numbers = messages.map(record => Number(record.text.match(/\d+/)?.[0]));
+    calls.push(numbers);
+    if (numbers.length > 1) return numbers.length === 8 ? JSON.stringify({ facts: Array(12).fill({}) }) : '{"overflow":true}';
+    if (numbers[0] === 1) return '{"overflow":true}';
+    if (numbers[0] === 2) return 'Malformed result';
+    return JSON.stringify({ facts: [{ kind: "confirmed", text: `Sample ${numbers[0]} passed.`, sources: [messages[0].id] }] });
+  });
+  assert.deepEqual(calls.slice(0, 4).map(call => call.length), [8, 4, 2, 1]);
+  assert.equal(calls.length, 10);
+  assert.equal(first.stage, "coverage");
+  assert.equal(first.processed, 7);
+  assert.equal(first.losses.rejected, 2);
+  assert.equal(spool.status().pending, 5);
+  const second = await consumeQuietIntake(spool, workspace, async ({ messages }) => {
+    assert.deepEqual(messages.map(record => record.text), [8, 9, 10, 11, 12].map(i => `Sample ${i}.`));
+    return '{"facts":[]}';
+  });
+  assert.equal(second.stage, "no-facts");
+  assert.equal(second.losses.rejected, 2);
+  assert.equal(spool.status().pending, 0);
+  assert.match(readFileSync(pagePath, "utf8"), /Sample 7 passed/);
 });

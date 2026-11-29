@@ -106,8 +106,11 @@ updates already delivered to the poller are eligible subject to the cutoff
 and age limit. Delivery during downtime is best effort and there is no
 post-acknowledgment backfill.
 
-The spool holds up to 48 pending messages of at most 2,400 UTF-8 bytes each
-and 192 total records including short-lived redelivery receipts. Records
+The spool holds up to 48 pending messages per active scope of at most 2,400
+UTF-8 bytes each. The directory holds up to 192 records including short-lived
+redelivery receipts. At the directory limit, a new active record can reclaim
+an inactive receipt or an inactive pending record. Evicting inactive pending
+input increments the rejection count. Records
 expire 72 hours after the Telegram timestamp. The first received copy wins.
 Expired, oversized, unreadable and over-capacity input has bounded loss
 diagnostics. A brief state-lock conflict is retried in the poller before it
@@ -120,19 +123,24 @@ context to the destination agent model through the package's pinned Pi
 runtime and existing subscription. The context favors recent eligible prose.
 Older material outside that window may fall outside semantic deduplication.
 The projection omits fenced and indented code, sensitive sections and
-recognizable credential or identifier lines. Telegram code and spoiler
-formatting is excluded from synthesis. The isolated Pi process uses an
+recognizable credential or identifier spans. Telegram phone-number, email,
+mention, URL, code and spoiler entities are omitted from stored source
+text. Ordinary punctuation, emoji alongside prose, and dates are preserved. The isolated Pi process uses an
 in-memory session with tools, extensions, ambient context and appended
 profile instructions disabled.
 
 The model distinguishes plans, proposals, confirmations, and corrections
-and cites source IDs in the batch. A result at the 12-fact limit, or an
-explicit overflow response, signals a `coverage` failure and retains the
-batch until retry or expiry. An under-limit result uses the bounded context
-and available evidence, with no claim of exhaustive coverage.
+and cites source IDs from the current chunk. One run takes a fixed snapshot
+and processes its oldest records in chunks of up to eight. A result at the
+12-fact limit, an explicit overflow, or malformed JSON halves the current
+chunk. A single source that still overflows or returns a malformed result
+is settled as rejected. Individual unsafe facts and sources with no eligible
+prose are counted as rejections. Other valid facts can still be written.
+Duplicate facts coalesce. The run is bounded by ten turns and a two-minute
+model budget. It reports incomplete processing when it reaches those
+limits and retains the unprocessed records for another run.
 
-The managed writer appends attributed facts to the existing page and
-verifies the write before removing raw records. Persisted source receipts
-allow crash replay without another append. An explicit no-facts result or
-a batch with zero eligible prose also settles the batch. Failed batches
+The managed writer verifies each append before removing the corresponding
+raw records. Persisted source receipts allow crash replay without another
+append. An explicit no-facts result settles its chunk. Pending records
 remain eligible until expiry. The intake creates no raw Knowledge archive.

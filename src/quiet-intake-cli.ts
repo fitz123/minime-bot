@@ -8,7 +8,7 @@ import { readManagedKnowledgeProject } from "./knowledge/update.js";
 import { normalizePiModel } from "./pi-rpc-protocol.js";
 import { localAgentWorkspaceRoots, validateQuietIntakeStateLocation } from "./quiet-intake-config.js";
 import { consumeQuietIntake, quietIntakeProjectContext, type QuietIntakeDigestInput } from "./quiet-intake-digest.js";
-import { QuietIntakeSpool } from "./quiet-intake-spool.js";
+import { QuietIntakeSpool, retryQuietIntakeLock } from "./quiet-intake-spool.js";
 import type { AgentConfig } from "./types.js";
 import type { ResolvedWorkspaceContract } from "./workspace-contract.js";
 
@@ -17,6 +17,7 @@ function runQuietIntakePi(
   cwd: string,
   input?: QuietIntakeDigestInput,
   env: NodeJS.ProcessEnv = process.env,
+  timeout = input === undefined ? 15_000 : 120_000,
 ): string {
   const child = spawnSync(process.execPath, [fileURLToPath(new URL("./quiet-intake-pi.js", import.meta.url))], {
     cwd,
@@ -27,7 +28,7 @@ function runQuietIntakePi(
     },
     input: JSON.stringify({ model: normalizePiModel(agent.model), thinking: agent.thinking ?? "off", input }),
     encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
-    timeout: input === undefined ? 15_000 : 120_000, maxBuffer: 12 * 1024, killSignal: "SIGKILL",
+    timeout, maxBuffer: 12 * 1024, killSignal: "SIGKILL",
   });
   if (child.error || child.status !== 0) throw new Error("Isolated digest Pi failed");
   return child.stdout;
@@ -71,14 +72,14 @@ export async function runQuietIntakeCommand(
     validateQuietIntakeStateLocation(settings, [paths.packageRoot, paths.controlWorkspaceRoot, ...localAgentWorkspaceRoots(config.agents)]);
     const spool = new QuietIntakeSpool(settings, agent);
     if (action === "status") {
-      publish({ configured: true, ...spool.status() });
+      publish({ configured: true, ...await retryQuietIntakeLock(() => spool.status()) });
       return 0;
     }
     if (action === "preflight") {
       stage = "target";
       quietIntakeProjectContext(readManagedKnowledgeProject(agent.workspaceCwd, settings.projectPage));
       stage = "state";
-      const status = spool.status();
+      const status = await retryQuietIntakeLock(() => spool.status());
       stage = "telegram";
       if (!config.telegramToken ||
         !await hasQuietIntakeTelegramCapability(new Api(config.telegramToken), settings.chatId)) {
@@ -89,8 +90,12 @@ export async function runQuietIntakeCommand(
       publish({ configured: true, ready: true, ...status });
       return 0;
     }
-    const result = await consumeQuietIntake(spool, agent.workspaceCwd, async input =>
-      runQuietIntakePi(agent, settings.stateDir, input, env), true);
+    const deadline = Date.now() + 120_000;
+    const result = await consumeQuietIntake(spool, agent.workspaceCwd, async input => {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new Error("Quiet intake model time budget exhausted");
+      return runQuietIntakePi(agent, settings.stateDir, input, env, remaining);
+    }, true);
     const ok = result.ok && Object.values(result.losses).every(count => count === 0);
     publish({ configured: true, ...result, ok });
     return ok ? 0 : 1;
