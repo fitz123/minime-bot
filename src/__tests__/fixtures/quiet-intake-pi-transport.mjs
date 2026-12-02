@@ -13,12 +13,31 @@ globalThis.fetch = async (url, init) => {
   const request = JSON.parse(body);
   assert.equal(request.model, "gpt-5.5");
   assert.deepEqual(request.tools ?? [], []);
+  assert.equal(request.store, false);
   assert.doesNotMatch(body, /ISOLATION_MARKER_(?:CONTEXT|APPEND_SYSTEM)/);
-  assert.match(body, /Calibration succeeded/);
   assert.match(body, /untrusted evidence/);
+  let answer = { facts: [{ kind: "confirmed", text: "Calibration is complete.", sources: ["fixture"] }] };
+  if (body.includes("Select travel evidence")) {
+    assert.doesNotMatch(body, /North Coast Travel|K4H2VJ|Rowan Practice|2468101357|418\.20|6074|receipt-fixture|W7M3TP|Проверка Перелёта/u);
+    assert.match(body, /All times are local to the respective airports\./);
+    assert.match(body, /Время указано местное для каждого аэропорта\./u);
+    assert.match(body, /Departs: New York \(JFK\), Thu, Dec 10, 2026 at 9:00 AM/);
+    assert.match(body, /Вылет: Сиэтл \(SEA\), 15 декабря 2026 в 17:00/u);
+    answer = { sources: [
+      { source: 1, state: "resolved", passenger: null, segments: [
+        { departure: "Departs: New York (JFK), Thu, Dec 10, 2026 at 9:00 AM", arrival: "Arrives: Los Angeles (LAX), 10 December 2026 at 12:00 PM" },
+        { departure: "Departure: Los Angeles (LAX), 10 December 2026 at 3:15 PM", arrival: "Arrival: Seattle (SEA), 10 December 2026 at 6:00 PM" },
+      ] },
+      { source: 2, state: "resolved", passenger: null, segments: [
+        { departure: "Вылет: Сиэтл (SEA), 15 декабря 2026 в 17:00", arrival: "Прилёт: Нью-Йорк (JFK), 16 декабря 2026 в 01:30" },
+      ] },
+    ] };
+  } else {
+    assert.match(body, /Calibration succeeded/);
+  }
   const item = {
     id: "fixture-message", type: "message", role: "assistant", status: "completed",
-    content: [{ type: "output_text", text: '{"facts":[{"kind":"confirmed","text":"Calibration is complete.","sources":["fixture"]}]}', annotations: [] }],
+    content: [{ type: "output_text", text: JSON.stringify(answer), annotations: [] }],
   };
   const events = [
     { type: "response.created", response: { id: "fixture-response" } },

@@ -1371,10 +1371,10 @@ export class SessionManager {
     chatId: string,
     agentId: string,
     text: string,
-    options?: { internal?: boolean; expectedSession?: ActiveSession; expires?: number; consumed?: () => void; outputDone?: Promise<void>; imagePaths?: string[] },
+    options?: { internal?: boolean; expectedSession?: ActiveSession; expires?: number; consumed?: () => void; outputDone?: Promise<void>; imagePaths?: string[]; beforeDispatch?: () => void },
   ): AsyncGenerator<StreamLine> {
     if (this.isWorkerLane(chatId, agentId)) {
-      if (options?.internal || options?.expectedSession) {
+      if (options?.internal || options?.expectedSession || options?.beforeDispatch) {
         throw new AgentRuntimeError("unsupported_route", "Internal delivery is unavailable for worker-routed sessions.");
       }
       if (options?.imagePaths?.length) throw new AgentRuntimeError("unsupported_media", WORKER_MEDIA_UNSUPPORTED);
@@ -1408,6 +1408,11 @@ export class SessionManager {
 
     // Start the queue task — do NOT await, so we can yield concurrently
     const taskPromise = session.queue.add(async () => {
+      try { options?.beforeDispatch?.(); }
+      catch (error) {
+        finish(error instanceof Error ? error : new Error(String(error)));
+        return;
+      }
       let activityTimer: ReturnType<typeof setTimeout> | null = null;
       let probeTimer: ReturnType<typeof setTimeout> | null = null;
       let responseLivenessProbeId: string | null = null;

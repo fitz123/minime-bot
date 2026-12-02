@@ -34,6 +34,7 @@ export type ProcessFn = (
   platform: PlatformContext,
   onAgentOwnership: () => void,
   imagePaths?: string[],
+  beforeDispatch?: () => void,
 ) => Promise<void>;
 
 /**
@@ -66,10 +67,22 @@ export type PrepareSessionFn = (
 export type CleanupFn = () => void;
 
 interface CollectEntry {
+  platform: PlatformContext;
   text: string;
   imagePaths?: string[];
   cleanup?: CleanupFn;
   dropCleanup?: CleanupFn;
+}
+
+interface StandaloneEntry {
+  agentId: string;
+  platform: PlatformContext;
+  owner: number;
+  controller: AbortController;
+  deadline: AbortSignal;
+  unavailable: string;
+  prepare: (signal: AbortSignal) => Promise<string | undefined>;
+  dispatched?: boolean;
 }
 
 interface ChatQueueState {
@@ -88,7 +101,8 @@ interface ChatQueueState {
   debounceTimer: ReturnType<typeof setTimeout> | null;
 
   /** Bot-owned messages collected during active processing (mid-turn). */
-  collectEntries: CollectEntry[];
+  collectEntries: (CollectEntry | StandaloneEntry)[];
+  activeStandalone?: StandaloneEntry;
 
   /** Whether a message is currently being processed */
   busy: boolean;
@@ -239,11 +253,10 @@ export class MessageQueue {
       return false;
     }
     const state = this.getState(chatId, agentId);
-    state.latestPlatform = platform;
-
-    if (state.busy) {
+    if (state.busy || state.collectEntries.length > 0) {
       if (state.collectEntries.length < this.queueCap) {
         state.collectEntries.push({
+          platform,
           text,
           imagePaths,
           cleanup,
@@ -263,6 +276,7 @@ export class MessageQueue {
     }
 
     // Pre-send debounce: add to pending and reset timer
+    state.latestPlatform = platform;
     if (state.pendingTexts.length >= this.queueCap) {
       this.rejectSaturatedInput(chatId, state, "debounce", platform, cleanup, dropCleanup);
       return false;
@@ -282,6 +296,43 @@ export class MessageQueue {
     return true;
   }
 
+  /** Reserve a lane position synchronously before the caller claims any input. */
+  enqueueStandalone(chatId: string, entry: StandaloneEntry): boolean {
+    if (!this.acceptingMessages) return false;
+    const state = this.getState(chatId, entry.agentId);
+    if (state.collectEntries.length >= this.queueCap) {
+      this.rejectSaturatedInput(chatId, state, "collect", entry.platform);
+      return false;
+    }
+    state.collectEntries.push(entry);
+    if (!state.busy) {
+      if (state.debounceTimer) clearTimeout(state.debounceTimer);
+      state.debounceTimer = null;
+      queueMicrotask(() => {
+        if (this.acceptingMessages && this.queues.get(chatId) === state && !state.busy) this.startFlush(chatId);
+      });
+    }
+    return true;
+  }
+
+  hasStandalone(chatId: string): boolean {
+    const state = this.queues.get(chatId);
+    return !!state && (state.activeStandalone !== undefined || state.collectEntries.some(entry => "prepare" in entry));
+  }
+
+  cancelStandalone(chatId: string, owner: number): boolean {
+    const state = this.queues.get(chatId);
+    if (!state) return false;
+    let cancelled = false;
+    for (const entry of [state.activeStandalone, ...state.collectEntries]) {
+      if (entry && "prepare" in entry && entry.owner === owner && !entry.dispatched && !entry.controller.signal.aborted) {
+        entry.controller.abort();
+        cancelled = true;
+      }
+    }
+    return cancelled;
+  }
+
   private startFlush(chatId: string): void {
     const pending = this.flush(chatId);
     this.activeFlushes.add(pending);
@@ -296,7 +347,12 @@ export class MessageQueue {
 
   private async flush(chatId: string): Promise<void> {
     const state = this.queues.get(chatId);
-    if (!state || state.pendingTexts.length === 0) return;
+    if (!state) return;
+    if (state.pendingTexts.length === 0) {
+      await this.drainCollectBuffer(chatId);
+      this.evictIfIdle(chatId);
+      return;
+    }
 
     const texts = state.pendingTexts.splice(0);
     const imagePaths = state.pendingImagePaths.splice(0);
@@ -383,7 +439,16 @@ export class MessageQueue {
 
     // Loop to drain messages that arrive during processing (avoids recursion)
     while (state.collectEntries.length > 0) {
-      const entries = state.collectEntries.splice(0);
+      const first = state.collectEntries[0];
+      if ("prepare" in first) {
+        state.collectEntries.shift();
+        await this.processStandalone(chatId, state, first);
+        if (this.queues.get(chatId) !== state) return;
+        state.busy = false;
+        continue;
+      }
+      const fence = state.collectEntries.findIndex(entry => "prepare" in entry);
+      const entries = state.collectEntries.splice(0, fence < 0 ? state.collectEntries.length : fence) as CollectEntry[];
       const collected = entries.map(({ text }) => text);
       const imagePaths = entries.flatMap(entry => entry.imagePaths ?? []);
       const cleanups = entries.map(({ cleanup }) => cleanup);
@@ -394,7 +459,7 @@ export class MessageQueue {
       // handled by clear().
       const dropCleanups = entries.map(({ dropCleanup }) => dropCleanup);
       const prompt = buildCollectPrompt(collected);
-      const platform = state.latestPlatform;
+      const platform = entries.at(-1)!.platform;
 
       this.beginBusyGeneration(state);
       log.debug(
@@ -448,6 +513,45 @@ export class MessageQueue {
     }
   }
 
+  private async processStandalone(chatId: string, state: ChatQueueState, entry: StandaloneEntry): Promise<void> {
+    this.beginBusyGeneration(state);
+    state.activeStandalone = entry;
+    const { controller, deadline, platform, agentId } = entry;
+    const signal = AbortSignal.any([controller.signal, deadline]);
+    const current = () => this.queues.get(chatId) === state && !controller.signal.aborted;
+    try {
+      // The preparation boundary may handle untrusted source data. Keep any
+      // exception from it out of queue logs, replies, and the agent session.
+      let text: string | undefined;
+      if (!signal.aborted) {
+        try { text = await entry.prepare(signal); } catch { /* use the bounded notice below */ }
+      }
+      if (!current()) return;
+      if (text && !deadline.aborted) {
+        await this.prepareSessionFn?.(chatId, agentId);
+        if (current() && !deadline.aborted) await this.deliverRecoveryNotice(chatId, agentId, platform);
+        if (!current()) return;
+        if (!deadline.aborted) {
+          await this.processFn(chatId, agentId, text, platform, () => {}, undefined, () => {
+            signal.throwIfAborted();
+            entry.dispatched = true;
+          });
+          return;
+        }
+      }
+      await platform.replyError(entry.unavailable).catch(() => {});
+    } catch (error) {
+      if (current()) {
+        const reply = !entry.dispatched && deadline.aborted ? entry.unavailable : sessionErrorMessage(error);
+        await platform.replyError(reply).catch(() => {});
+      }
+    } finally {
+      controller.abort();
+      state.activeStandalone = undefined;
+      this.settleBusyGeneration(state);
+    }
+  }
+
   private beginBusyGeneration(state: ChatQueueState): void {
     state.busy = true;
     state.steerSubmitting = null;
@@ -466,16 +570,15 @@ export class MessageQueue {
       !this.acknowledgedSteerFn ||
       this.queues.get(chatId) !== state ||
       !state.busy ||
+      state.activeStandalone ||
       state.steerBlocked ||
       state.steerSubmitting
     ) {
       return;
     }
 
-    const entry = state.collectEntries.find(
-      (candidate) => !state.steerPending.has(candidate),
-    );
-    if (!entry) return;
+    const entry = state.collectEntries.find(candidate => "prepare" in candidate || !state.steerPending.has(candidate));
+    if (!entry || "prepare" in entry) return;
 
     state.steerSubmitting = entry;
     state.steerPending.add(entry);
@@ -612,12 +715,13 @@ export class MessageQueue {
   beginShutdown(): void {
     this.acceptingMessages = false;
     this.cancelAllDebounceTimers();
+    for (const state of this.queues.values()) this.abortStandaloneEntries(state);
   }
 
   /** Start all accepted debounce work immediately during graceful shutdown. */
   flushPending(): void {
     for (const [chatId, state] of this.queues) {
-      if (state.pendingTexts.length > 0 && !state.busy) {
+      if ((state.pendingTexts.length > 0 || state.collectEntries.length > 0) && !state.busy) {
         this.startFlush(chatId);
       }
     }
@@ -648,12 +752,20 @@ export class MessageQueue {
   }
 
   private dropCollectEntries(state: ChatQueueState): void {
+    this.abortStandaloneEntries(state);
     state.steerSubmitting = null;
     state.steerPending.clear();
     state.steerBlocked = true;
     const entries = state.collectEntries.splice(0);
     for (const entry of entries) {
-      this.runCleanups([entry.cleanup, entry.dropCleanup]);
+      if (!("prepare" in entry)) this.runCleanups([entry.cleanup, entry.dropCleanup]);
+    }
+  }
+
+  private abortStandaloneEntries(state: ChatQueueState): void {
+    state.activeStandalone?.controller.abort();
+    for (const entry of state.collectEntries) {
+      if ("prepare" in entry) entry.controller.abort();
     }
   }
 

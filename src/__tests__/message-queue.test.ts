@@ -405,6 +405,37 @@ describe("MessageQueue recovery notices", () => {
     assert.strictEqual(firstPlatform.preStreamTypingTimer, undefined, "the initial typing timer is cleared");
     assert.strictEqual(collectedPlatform.preStreamTypingTimer, undefined, "the collect typing timer is cleared");
   });
+
+  it("keeps debounce input on its side of a standalone slot that expires before dispatch", async () => {
+    const sent: string[] = [];
+    const notices: string[] = [];
+    const platform = mockPlatform(message => { notices.push(message); }, false);
+    const deadline = new AbortController();
+    let resumeDispatch!: () => void;
+    let atDispatch!: () => void;
+    const waiting = new Promise<void>(resolve => { atDispatch = resolve; });
+    const queue = new MessageQueue(async (_lane, _agent, text, _platform, _ownership, _images, beforeDispatch) => {
+      if (beforeDispatch) {
+        await new Promise<void>(resolve => { resumeDispatch = resolve; atDispatch(); });
+        beforeDispatch();
+      }
+      sent.push(text);
+    });
+
+    queue.enqueue("lane", "main", "older debounce input", platform);
+    assert.ok(queue.enqueueStandalone("lane", { agentId: "main", owner: 1, platform,
+      controller: new AbortController(), deadline: deadline.signal, unavailable: "pair unavailable",
+      prepare: async () => "prepared facts" }));
+    queue.enqueue("lane", "main", "newer input", platform);
+    await waiting;
+    assert.deepEqual(sent, ["older debounce input"]);
+    deadline.abort();
+    resumeDispatch();
+    await queue.waitForIdle();
+    assert.deepEqual(sent, ["older debounce input", "newer input"]);
+    assert.deepEqual(notices, ["pair unavailable"]);
+    assert.equal(queue.hasStandalone("lane"), false);
+  });
 });
 
 // -------------------------------------------------------------------
