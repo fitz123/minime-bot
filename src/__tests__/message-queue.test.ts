@@ -85,6 +85,12 @@ async function flushMicrotasks(): Promise<void> {
   for (let i = 0; i < 6; i++) await Promise.resolve();
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
 function createManualAcknowledgedSteer() {
   const calls: Array<{
     chatId: string;
@@ -404,6 +410,109 @@ describe("MessageQueue recovery notices", () => {
     assert.deepStrictEqual(processPlatforms, [firstPlatform, collectedPlatform]);
     assert.strictEqual(firstPlatform.preStreamTypingTimer, undefined, "the initial typing timer is cleared");
     assert.strictEqual(collectedPlatform.preStreamTypingTimer, undefined, "the collect typing timer is cleared");
+  });
+
+  it("keeps debounce input on its side of a standalone slot that expires before dispatch", async () => {
+    const sent: string[] = [];
+    const notices: string[] = [];
+    const platform = mockPlatform(message => { notices.push(message); }, false);
+    const deadline = new AbortController();
+    let resumeDispatch!: () => void;
+    let atDispatch!: () => void;
+    const waiting = new Promise<void>(resolve => { atDispatch = resolve; });
+    const queue = new MessageQueue(async (_lane, _agent, text, _platform, _ownership, _images, beforeDispatch) => {
+      if (beforeDispatch) {
+        await new Promise<void>(resolve => { resumeDispatch = resolve; atDispatch(); });
+        beforeDispatch("/fixture/approved-workspace");
+      }
+      sent.push(text);
+    });
+
+    queue.enqueue("lane", "main", "older debounce input", platform);
+    assert.ok(queue.enqueueStandalone("lane", { agentId: "main", owner: 1, requestId: 7, platform,
+      workspaceRealpath: "/fixture/approved-workspace", expiresAt: Date.now() + 10_000,
+      controller: new AbortController(), deadline: deadline.signal, unavailable: "pair unavailable",
+      prepare: async () => "prepared facts" }));
+    queue.enqueue("lane", "main", "newer input", platform);
+    await waiting;
+    assert.deepEqual(sent, ["older debounce input"]);
+    deadline.abort();
+    await queue.waitForIdle();
+    assert.deepEqual(sent, ["older debounce input", "newer input"]);
+    assert.deepEqual(notices, ["pair unavailable"]);
+    assert.equal(queue.hasStandalone("lane"), false);
+    resumeDispatch();
+    await flushMicrotasks();
+    assert.deepEqual(sent, ["older debounce input", "newer input"]);
+  });
+
+  it("releases a standalone deadline while the recovery notice and failure reply are still waiting", async () => {
+    const sent: string[] = [];
+    const notices: string[] = [];
+    const platform = mockPlatform(undefined, false);
+    const deadline = new AbortController();
+    const recoveryStarted = deferred<AbortSignal>();
+    const releaseRecovery = deferred<void>();
+    const releaseReply = deferred<void>();
+    platform.replyError = async (text, signal) => {
+      assert.ok(signal && !signal.aborted);
+      notices.push(text);
+      await releaseReply.promise;
+    };
+    const queue = new MessageQueue(async (_lane, _agent, text) => { sent.push(text); }, {
+      recoveryNoticeFn: async (_lane, _agent, _platform, signal) => {
+        if (signal) {
+          recoveryStarted.resolve(signal);
+          await releaseRecovery.promise;
+        }
+      },
+    });
+    assert.ok(queue.enqueueStandalone("lane", { agentId: "main", owner: 1, requestId: 7, platform,
+      workspaceRealpath: "/fixture/approved-workspace", expiresAt: Date.now() + 10_000,
+      controller: new AbortController(), deadline: deadline.signal, unavailable: "pair unavailable",
+      prepare: async () => "prepared facts" }));
+    const recoverySignal = await recoveryStarted.promise;
+    queue.enqueue("lane", "main", "follow-up", platform);
+    deadline.abort();
+    await queue.waitForIdle();
+    assert.equal(recoverySignal.aborted, true);
+    assert.deepEqual(sent, ["follow-up"]);
+    assert.deepEqual(notices, ["pair unavailable"]);
+    releaseRecovery.resolve();
+    releaseReply.resolve();
+    await flushMicrotasks();
+    assert.deepEqual(sent, ["follow-up"]);
+  });
+
+  it("removes a cancelled pending slot and restores ordinary steering immediately", async () => {
+    const firstStarted = deferred<void>();
+    const releaseFirst = deferred<void>();
+    const steered: string[] = [];
+    const platform = mockPlatform(undefined, false);
+    const queue = new MessageQueue(async (_lane, _agent, text) => {
+      if (text === "first") {
+        firstStarted.resolve();
+        await releaseFirst.promise;
+      }
+    }, { acknowledgedSteerFn: async (_lane, _agent, text) => { steered.push(text); return false; } });
+    queue.enqueue("lane", "main", "first", platform);
+    queue.flushPending();
+    await firstStarted.promise;
+    const controller = new AbortController();
+    assert.ok(queue.enqueueStandalone("lane", { agentId: "main", owner: 1, requestId: 7, platform,
+      workspaceRealpath: "/fixture/approved-workspace", expiresAt: Date.now() + 10_000,
+      controller, deadline: new AbortController().signal, unavailable: "pair unavailable",
+      prepare: async () => assert.fail("Cancelled pending request reached preparation") }));
+    queue.enqueue("lane", "main", "follow-up", platform);
+    assert.equal(queue.cancelStandalone("lane", 2, 7), false);
+    assert.equal(queue.cancelStandalone("lane", 1, 8), false);
+    assert.deepEqual(steered, []);
+    assert.equal(queue.cancelStandalone("lane", 1, 7), true);
+    assert.equal(controller.signal.aborted, true);
+    assert.equal(queue.hasStandalone("lane"), false);
+    assert.deepEqual(steered, ["follow-up"]);
+    releaseFirst.resolve();
+    await queue.waitForIdle();
   });
 });
 

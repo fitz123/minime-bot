@@ -226,7 +226,7 @@ export interface PlatformContext {
   /** Native Telegram answers consume authoritative Markdown before legacy transforms. */
   readonly richAnswers?: boolean;
   /** Send a new message, returns a platform-specific message ID for later editing. */
-  sendMessage(text: string, options?: AgentAnswerOptions): Promise<string>;
+  sendMessage(text: string, options?: AgentAnswerOptions, signal?: AbortSignal): Promise<string>;
 
   /** Delete a previously sent message by its ID. Best-effort — failures are silently ignored by callers. */
   deleteMessage(messageId: string): Promise<void>;
@@ -241,7 +241,7 @@ export interface PlatformContext {
   sendFile(filePath: string, isImage: boolean): Promise<void>;
 
   /** Send an error reply to the user. */
-  replyError(text: string): Promise<void>;
+  replyError(text: string, signal?: AbortSignal): Promise<void>;
 
   /** Maximum message length for this platform. */
   readonly maxMessageLength: number;

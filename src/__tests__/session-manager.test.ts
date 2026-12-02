@@ -1,10 +1,11 @@
 import { describe, it, beforeEach, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, realpathSync, rmSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { EventEmitter } from "node:events";
 import { Readable, Writable, PassThrough } from "node:stream";
 import type { ChildProcess } from "node:child_process";
-import { resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import type { BotConfig, PlatformContext, StreamLine } from "../types.js";
 import {
   waitForSpawn,
@@ -268,6 +269,94 @@ async function beginSteeringTurn(
   })();
   return { lines, done };
 }
+
+it("standalone dispatch abort removes a queued prompt and leaves a sent turn active", { timeout: 5000 }, async t => {
+  const root = mkdtempSync(join(tmpdir(), "session-dispatch-"));
+  const { SessionManager } = await import("../session-manager.js");
+  const manager = new SessionManager(() => testConfig, join(root, "sessions.json"));
+  const lane = "standalone-dispatch";
+  const fixture = createSteeringFixture(manager, lane);
+  fixture.session.outboxPath = join(root, "outbox");
+  let releaseQueue!: () => void;
+  const blocked = fixture.session.queue.add(() => new Promise<void>(resolve => { releaseQueue = resolve; }));
+  t.after(async () => {
+    releaseQueue();
+    await blocked;
+    await manager.closeAll();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const queued = new AbortController();
+  const waiting = manager.sendSessionMessage(lane, "main", "expired before dispatch", {
+    beforeDispatch: () => assert.fail("Expired prompt reached the dispatch callback"), dispatchSignal: queued.signal,
+  });
+  const rejected = assert.rejects(waiting.next(), /fixture dispatch deadline/);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(fixture.session.queue.size, 1);
+  queued.abort(new Error("fixture dispatch deadline"));
+  await rejected;
+  assert.equal(fixture.session.queue.size, 0);
+  assert.deepEqual(fixture.writes, []);
+  releaseQueue();
+  await blocked;
+
+  const dispatched = new AbortController();
+  const running = manager.sendSessionMessage(lane, "main", "accepted before deadline", { dispatchSignal: dispatched.signal });
+  const next = running.next();
+  await waitForSteeringCommand(fixture, "prompt");
+  dispatched.abort();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(fixture.session.queue.pending, 1);
+  fixture.stdout.push(piAgentEnd("done", fixture.session.sessionId));
+  assert.equal((await next).value?.type, "result");
+  assert.equal((await running.next()).done, true);
+});
+
+it("standalone dispatch checks the startup workspace and absolute deadline at the Pi write", { timeout: 5000 }, async t => {
+  const root = mkdtempSync(join(tmpdir(), "session-dispatch-guard-"));
+  const { SessionManager } = await import("../session-manager.js");
+  const manager = new SessionManager(() => testConfig, join(root, "sessions.json"));
+  const lane = "standalone-guard";
+  const fixture = createSteeringFixture(manager, lane);
+  fixture.session.outboxPath = join(root, "outbox");
+  t.after(async () => { await manager.closeAll(); rmSync(root, { recursive: true, force: true }); });
+  const approvedWorkspace = join(root, "approved");
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  let advanceClock = false;
+  const notices: string[] = [];
+  const platform = { replyError: async (text: string) => { notices.push(text); } } as PlatformContext;
+  const queue = new MessageQueue(async (chatId, agentId, text, _platform, _ownership, _images, beforeDispatch, dispatchSignal) => {
+    if (advanceClock) now += 1_000;
+    for await (const _line of manager.sendSessionMessage(chatId, agentId, text, { beforeDispatch, dispatchSignal })) { /* drain */ }
+  });
+  const deadline = new AbortController();
+  const submit = (requestId: number) => assert.ok(queue.enqueueStandalone(lane, {
+    agentId: "main", owner: 1, requestId, platform, workspaceRealpath: approvedWorkspace, expiresAt: now + 1_000,
+    controller: new AbortController(), deadline: deadline.signal, unavailable: "pair unavailable", prepare: async () => "selected facts",
+  }));
+
+  fixture.session.workspaceRealpath = join(root, "changed");
+  submit(1);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  await queue.waitForIdle();
+  fixture.session.workspaceRealpath = approvedWorkspace;
+  advanceClock = true;
+  submit(2);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  await queue.waitForIdle();
+  assert.deepEqual(notices, ["pair unavailable", "pair unavailable"]);
+  assert.equal(deadline.signal.aborted, false, "the absolute clock can expire before the timeout signal");
+  assert.equal(fixture.writes.length, 0);
+
+  advanceClock = false;
+  submit(3);
+  const prompt = await waitForSteeringCommand(fixture, "prompt");
+  assert.equal(prompt.message, "selected facts");
+  fixture.stdout.push(piAgentEnd("done", fixture.session.sessionId));
+  await queue.waitForIdle();
+  assert.equal(notices.length, 2);
+});
 
 let mockChildFactory: () => ChildProcess;
 
