@@ -315,7 +315,8 @@ test("#295 receipt evidence rejects missing, ambiguous, or out-of-section legs",
     first.replace("Booking status: Confirmed", "Booking status: Cancelled"),
     first.replace("10 December 2026 at 3:15 PM", "10 December 2026 at 11:15 AM"),
     first.replace("10 December 2026 at 3:15 PM", "10 December 2026 at 12:00 PM"),
-    first.replace("Flight NX 482", "Flight nx0413"),
+    first.replace("Flight NX 482", "Flight nx0413")
+      .replace("Los Angeles (LAX), 10 December 2026 at 3:15 PM", "New York (JFK), 10 December 2026 at 3:15 PM"),
     first.replace("Fare and payment", "Total due"),
     first.replace("Fare and payment", "Your flights"),
     `${first}\nFlight NX 613 - onward travel`,
@@ -324,8 +325,12 @@ test("#295 receipt evidence rejects missing, ambiguous, or out-of-section legs",
     assert.equal(await extractDocumentFacts([invalid, second], async () => assert.fail("Unsupported receipt reached Pi")), undefined);
   }
   const conflictingReturn = second.replace("Рейс NX 672", "Рейс nx0413")
+    .replace("Сиэтл (SEA)", "Нью-Йорк (JFK)")
+    .replace("Нью-Йорк (JFK), 16 декабря", "Лос-Анджелес (LAX), 11 декабря")
     .replace("15 декабря", "10 декабря").replace("16 декабря", "11 декабря");
   assert.equal(await extractDocumentFacts([first, conflictingReturn], async () => assert.fail("Conflicting flight reached Pi")), undefined);
+  const multiStop = first.replace("Flight NX 482", "Flight NX 413");
+  assert.ok(await extractDocumentFacts([multiStop, second], async input => JSON.stringify(fixtureEvidence(input))));
   for (const incomparable of [
     first.replace("Los Angeles (LAX), 10 December 2026 at 3:15 PM", "Portland (PDX), 10 December 2026 at 11:15 AM"),
     first.replace("Los Angeles (LAX), 10 December 2026 at 3:15 PM", "Los Angeles (LAX), 10 December 2026 at 11:15 AM -08:00"),

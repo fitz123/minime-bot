@@ -210,9 +210,9 @@ printed offsets and chronology before a calendar write.
 A source may include up to four complete legs. Compact text starting with
 `Itinerary` and paired `Departure:` and `Arrival:` lines with printed offsets
 also works. Multiple itinerary sections, unmatched or out-of-section legs,
-duplicate flight numbers on the same departure date, ambiguous dates or
-timezone semantics, and inconsistent evidence produce a clarification without
-a calendar action.
+duplicate flight numbers from the same airport on the same departure date,
+ambiguous dates or timezone semantics, and inconsistent evidence produce a
+clarification without a calendar action.
 
 Supported types are UTF-8 `text/plain` and unencrypted text-layer
 `application/pdf`. PDFs require existing `pdfinfo` and `pdftotext` executables

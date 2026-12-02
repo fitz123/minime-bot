@@ -275,7 +275,8 @@ export async function extractDocumentFacts(
   const allSegments = [...first.segments, ...second.segments];
   const segmentKeys = allSegments.map(({ departure, arrival }) =>
     [departure.airport, departure.date, departure.time, arrival.airport, arrival.date, arrival.time].join(" "));
-  const flightKeys = allSegments.flatMap(({ departure, flightNumber }) => flightNumber ? [`${departure.date} ${flightNumber}`] : []);
+  const flightKeys = allSegments.flatMap(({ departure, flightNumber }) =>
+    flightNumber ? [`${departure.date} ${departure.airport} ${flightNumber}`] : []);
   if (new Set(segmentKeys).size !== segmentKeys.length || new Set(flightKeys).size !== flightKeys.length) return;
   const response = object(JSON.parse(await extract([evidenceForPi(first), evidenceForPi(second)])));
   if (!response || Object.keys(response).length !== 1 || !Array.isArray(response.sources) || response.sources.length !== 2
