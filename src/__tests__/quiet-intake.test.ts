@@ -73,7 +73,7 @@ function createQuietIntakeRoutingHarness(t: TestContext, root: string, options?:
     getOrCreateSession: async () => { calls.push("open"); return {}; },
     deliverPendingRecoveryNotice: async () => false,
     async *sendSessionMessage(key: string, agent: string, text: string, sendOptions?: Parameters<SessionManager["sendSessionMessage"]>[3]): AsyncGenerator<StreamLine> {
-      sendOptions?.beforeDispatch?.();
+      sendOptions?.beforeDispatch?.(fs.realpathSync(workspace));
       agentMessages.push({ key, agent, text, imagePaths: sendOptions?.imagePaths });
       await options?.onAgentMessage?.(text);
       yield { type: "result", result: "NO_REPLY" } as StreamLine;
@@ -235,17 +235,18 @@ test("#295 real grammY and pinned Pi hand off complete receipt itineraries with 
   assert.equal(delivered.agent, "main");
   assert.equal(delivered.imagePaths, undefined);
   assert.match(delivered.text, /Add both documents to the trip calendar\./);
+  assert.match(delivered.text, /Verify that each printed place and airport code agree/);
   assert.match(delivered.text, /Resolve airport-local times for each endpoint airport and date/);
   assert.deepEqual(JSON.parse(delivered.text.split("\n").at(-1)!), [
     { status: "confirmed", segments: [
-      { departure: { airport: "JFK", date: "2026-12-10", time: "09:00", timeBasis: "airport-local" },
-        arrival: { airport: "LAX", date: "2026-12-10", time: "12:00", timeBasis: "airport-local" } },
-      { departure: { airport: "LAX", date: "2026-12-10", time: "15:15", timeBasis: "airport-local" },
-        arrival: { airport: "SEA", date: "2026-12-10", time: "18:00", timeBasis: "airport-local" } },
+      { departure: { airport: "JFK", place: "New York", date: "2026-12-10", time: "09:00", timeBasis: "airport-local" },
+        arrival: { airport: "LAX", place: "Los Angeles", date: "2026-12-10", time: "12:00", timeBasis: "airport-local" } },
+      { departure: { airport: "LAX", place: "Los Angeles", date: "2026-12-10", time: "15:15", timeBasis: "airport-local" },
+        arrival: { airport: "SEA", place: "Seattle", date: "2026-12-10", time: "18:00", timeBasis: "airport-local" } },
     ] },
     { status: "confirmed", segments: [
-      { departure: { airport: "SEA", date: "2026-12-15", time: "17:00", timeBasis: "airport-local" },
-        arrival: { airport: "JFK", date: "2026-12-16", time: "01:30", timeBasis: "airport-local" } },
+      { departure: { airport: "SEA", place: "Сиэтл", date: "2026-12-15", time: "17:00", timeBasis: "airport-local" },
+        arrival: { airport: "JFK", place: "Нью-Йорк", date: "2026-12-16", time: "01:30", timeBasis: "airport-local" } },
     ] },
   ]);
   assert.deepEqual(f.spool.snapshot().map(record => record.text.trim()), ["add both documents to the trip calendar"]);
@@ -259,6 +260,22 @@ test("#295 real grammY and pinned Pi hand off complete receipt itineraries with 
   assert.equal(f.agentMessages.length, 1, "an incomplete receipt dispatches no second turn");
   assert.match(f.notices.at(-1)!, /Could not prepare both documents/);
   assert.deepEqual(f.noticeTopics, [40]);
+  if (usePdf) {
+    await f.upload(107, "alpha", topic);
+    await f.upload(108, "beta", topic);
+    const path = process.env.PATH;
+    try {
+      process.env.PATH = root;
+      await f.request(109, EN_REQUEST, topic);
+      await f.request(110, EN_REQUEST, topic);
+    } finally {
+      if (path === undefined) delete process.env.PATH;
+      else process.env.PATH = path;
+    }
+    assert.equal(f.metadata.length, 4);
+    assert.deepEqual(f.noticeTopics, [40, 40, 40]);
+    for (const notice of f.notices.slice(-2)) assert.match(notice, /Wait for both to expire before uploading a new pair/);
+  }
   assert.deepEqual(readdirSync(join(root, "profile")), ["auth.json"]);
   assert.deepEqual(readdirSync(join(root, "agent")), []);
   const durable = [readFileSync(transcript, "utf8"), JSON.stringify(logs), ...readdirSync(f.settings.stateDir)

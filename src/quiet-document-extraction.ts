@@ -109,6 +109,7 @@ export const runQuietDocumentPi: DocumentExtractor = async (agent, cwd, document
 
 export type Endpoint = {
   airport: string;
+  place?: string;
   date: string;
   time: string;
 } & ({ offset: string } | { timeBasis: "airport-local" });
@@ -142,7 +143,7 @@ function readEndpoint(line: string, label: RegExp, receipt: boolean, localTimes:
   if (!label.test(line)) return;
   const body = line.replace(label, "");
   const location = receipt
-    ? /^(?:([A-Z]{3})|[\p{L}][\p{L}\p{M} .,'’\-]{0,59} \(([A-Z]{3})\)), (.+)$/u.exec(body)
+    ? /^(?:([A-Z]{3})|([\p{L}][\p{L}\p{M} .,'’\-]{0,59}) \(([A-Z]{3})\)), (.+)$/u.exec(body)
     : /^([A-Z]{3}) (.+)$/.exec(body);
   if (!location) return;
   const match = /^((?:(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat), )?(?:\d{4}-\d{2}-\d{2}|\d{1,2} \p{L}{3,9} \d{4}|\p{L}{3,9} \d{1,2}, \d{4}))(?: (?:at|в) |, | )(\d{1,2}):([0-5]\d)(?: ([AP]M))?(?: (Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00)))?$/iu.exec(location.at(-1)!);
@@ -152,7 +153,8 @@ function readEndpoint(line: string, label: RegExp, receipt: boolean, localTimes:
   let hour = Number(hours);
   if (!date || (meridiem ? hour < 1 || hour > 12 : hour > 23) || nativeOffset === "-00:00" || (!nativeOffset && !localTimes)) return;
   if (meridiem) hour = hour % 12 + (meridiem.toUpperCase() === "PM" ? 12 : 0);
-  const endpoint = { airport: location[1] || location[2], date, time: `${String(hour).padStart(2, "0")}:${minutes}` };
+  const place = receipt ? location[2] : undefined;
+  const endpoint = { airport: location[1] || location[3], ...(place && { place }), date, time: `${String(hour).padStart(2, "0")}:${minutes}` };
   return nativeOffset ? { ...endpoint, offset: nativeOffset.toUpperCase() } : { ...endpoint, timeBasis: "airport-local" };
 }
 

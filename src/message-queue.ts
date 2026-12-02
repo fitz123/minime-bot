@@ -34,7 +34,7 @@ export type ProcessFn = (
   platform: PlatformContext,
   onAgentOwnership: () => void,
   imagePaths?: string[],
-  beforeDispatch?: () => void,
+  beforeDispatch?: (workspaceRealpath: string | undefined) => void,
   dispatchSignal?: AbortSignal,
 ) => Promise<void>;
 
@@ -81,8 +81,10 @@ interface StandaloneEntry {
   platform: PlatformContext;
   owner: number;
   requestId: number;
+  workspaceRealpath: string;
   controller: AbortController;
   deadline: AbortSignal;
+  expiresAt: number;
   unavailable: string;
   prepare: (signal: AbortSignal) => Promise<string | undefined>;
   dispatched?: boolean;
@@ -303,7 +305,7 @@ export class MessageQueue {
   /** Reserve a lane position synchronously before the caller claims any input. */
   enqueueStandalone(chatId: string, entry: StandaloneEntry): boolean {
     if (!this.acceptingMessages) return false;
-    if (entry.deadline.aborted) {
+    if (entry.deadline.aborted || Date.now() >= entry.expiresAt) {
       this.replyStandalone(entry, entry.unavailable);
       return false;
     }
@@ -547,6 +549,10 @@ export class MessageQueue {
     const { controller, deadline, platform, agentId } = entry;
     const signal = AbortSignal.any([controller.signal, deadline]);
     const current = () => this.queues.get(chatId) === state && !controller.signal.aborted;
+    const checkDeadline = () => {
+      signal.throwIfAborted();
+      if (Date.now() >= entry.expiresAt) throw new Error("Document dispatch expired");
+    };
     let interrupt!: () => void;
     const interrupted = new Promise<never>((_resolve, reject) => {
       interrupt = () => reject(signal.reason);
@@ -555,14 +561,15 @@ export class MessageQueue {
       // Avoid exposing errors from untrusted input through logs or replies.
       let text: string | undefined;
       try { text = await entry.prepare(signal); } catch { /* use the unavailable notice */ }
-      signal.throwIfAborted();
+      checkDeadline();
       if (!text) return false;
       await this.prepareSessionFn?.(chatId, agentId);
-      signal.throwIfAborted();
+      checkDeadline();
       await this.deliverRecoveryNotice(chatId, agentId, platform, signal);
-      signal.throwIfAborted();
-      await this.processFn(chatId, agentId, text, platform, () => {}, undefined, () => {
-        signal.throwIfAborted();
+      checkDeadline();
+      await this.processFn(chatId, agentId, text, platform, () => {}, undefined, workspaceRealpath => {
+        checkDeadline();
+        if (workspaceRealpath !== entry.workspaceRealpath) throw new Error("Document dispatch workspace changed");
         signal.removeEventListener("abort", interrupt);
         entry.dispatched = true;
       }, signal);
@@ -570,11 +577,11 @@ export class MessageQueue {
     };
     signal.addEventListener("abort", interrupt, { once: true });
     try {
-      signal.throwIfAborted();
+      checkDeadline();
       if (!await Promise.race([run(), interrupted]) && current()) this.replyStandalone(entry, entry.unavailable);
     } catch (error) {
       if (current()) {
-        const reply = !entry.dispatched && deadline.aborted ? entry.unavailable : sessionErrorMessage(error);
+        const reply = entry.dispatched ? sessionErrorMessage(error) : entry.unavailable;
         this.replyStandalone(entry, reply);
       }
     } finally {

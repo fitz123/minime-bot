@@ -423,13 +423,14 @@ describe("MessageQueue recovery notices", () => {
     const queue = new MessageQueue(async (_lane, _agent, text, _platform, _ownership, _images, beforeDispatch) => {
       if (beforeDispatch) {
         await new Promise<void>(resolve => { resumeDispatch = resolve; atDispatch(); });
-        beforeDispatch();
+        beforeDispatch("/fixture/approved-workspace");
       }
       sent.push(text);
     });
 
     queue.enqueue("lane", "main", "older debounce input", platform);
     assert.ok(queue.enqueueStandalone("lane", { agentId: "main", owner: 1, requestId: 7, platform,
+      workspaceRealpath: "/fixture/approved-workspace", expiresAt: Date.now() + 10_000,
       controller: new AbortController(), deadline: deadline.signal, unavailable: "pair unavailable",
       prepare: async () => "prepared facts" }));
     queue.enqueue("lane", "main", "newer input", platform);
@@ -467,6 +468,7 @@ describe("MessageQueue recovery notices", () => {
       },
     });
     assert.ok(queue.enqueueStandalone("lane", { agentId: "main", owner: 1, requestId: 7, platform,
+      workspaceRealpath: "/fixture/approved-workspace", expiresAt: Date.now() + 10_000,
       controller: new AbortController(), deadline: deadline.signal, unavailable: "pair unavailable",
       prepare: async () => "prepared facts" }));
     const recoverySignal = await recoveryStarted.promise;
@@ -498,6 +500,7 @@ describe("MessageQueue recovery notices", () => {
     await firstStarted.promise;
     const controller = new AbortController();
     assert.ok(queue.enqueueStandalone("lane", { agentId: "main", owner: 1, requestId: 7, platform,
+      workspaceRealpath: "/fixture/approved-workspace", expiresAt: Date.now() + 10_000,
       controller, deadline: new AbortController().signal, unavailable: "pair unavailable",
       prepare: async () => assert.fail("Cancelled pending request reached preparation") }));
     queue.enqueue("lane", "main", "follow-up", platform);

@@ -204,7 +204,8 @@ or AM/PM. An endpoint can include `Z` or a numeric UTC offset. When the
 itinerary explicitly says times are local to the respective airports, the bot
 passes the printed times as airport-local values. The bot checks connection
 order when both times are local to the same airport. Main resolves airport-local
-times and verifies printed offsets and chronology before a calendar write.
+times, checks that printed places agree with their airport codes, and verifies
+printed offsets and chronology before a calendar write.
 
 A source may include up to four complete legs. Compact text starting with
 `Itinerary` and paired `Departure:` and `Arrival:` lines with printed offsets
@@ -216,12 +217,15 @@ a calendar action.
 Supported types are UTF-8 `text/plain` and unencrypted text-layer
 `application/pdf`. PDFs require existing `pdfinfo` and `pdftotext` executables
 on `PATH`, support at most four pages, and require a text layer on each page.
+When PDF tools are unavailable, wait for both uploads to expire before
+uploading a new pair.
 Scans, blank-text pages, encrypted PDFs and unsupported layouts
 require a supported text export. Downloads obey the smaller of the configured
 media cap and 4 MiB for the pair, with at most 16 KiB of extracted text per
 source. The bot accepts at most two pending or preparing pairs per process.
 An ordered standalone queue slot has up to 45 seconds for waiting, preparation
-and handoff, shortened if an upload expires sooner.
+and handoff, shortened if an upload expires sooner. Handoff requires the
+workspace that was opted in at bot startup.
 
 The bot downloads the uploads only after an eligible request, processes them in
 memory, and sends the selected endpoint evidence by stdin to the isolated,

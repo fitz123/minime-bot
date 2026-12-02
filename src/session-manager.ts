@@ -1371,7 +1371,7 @@ export class SessionManager {
     chatId: string,
     agentId: string,
     text: string,
-    options?: { internal?: boolean; expectedSession?: ActiveSession; expires?: number; consumed?: () => void; outputDone?: Promise<void>; imagePaths?: string[]; beforeDispatch?: () => void; dispatchSignal?: AbortSignal },
+    options?: { internal?: boolean; expectedSession?: ActiveSession; expires?: number; consumed?: () => void; outputDone?: Promise<void>; imagePaths?: string[]; beforeDispatch?: (workspaceRealpath: string | undefined) => void; dispatchSignal?: AbortSignal },
   ): AsyncGenerator<StreamLine> {
     if (this.isWorkerLane(chatId, agentId)) {
       if (options?.internal || options?.expectedSession || options?.beforeDispatch || options?.dispatchSignal) {
@@ -1417,10 +1417,7 @@ export class SessionManager {
     // Start the queue task — do NOT await, so we can yield concurrently
     const taskPromise = session.queue.add(async () => {
       dispatchSignal?.removeEventListener("abort", cancelDispatch);
-      try {
-        dispatchSignal?.throwIfAborted();
-        options?.beforeDispatch?.();
-      }
+      try { dispatchSignal?.throwIfAborted(); }
       catch (error) {
         finish(error instanceof Error ? error : new Error(String(error)));
         return;
@@ -1563,6 +1560,10 @@ export class SessionManager {
         this.resetIdleTimer(chatId);
         // An internal persistence failure must happen before Pi receives input.
         if (options?.internal) this.store.setSession(chatId, this.toSessionState(chatId, session));
+        if (options?.beforeDispatch) {
+          if (this.active.get(chatId) !== session || session.agentId !== agentId) throw new Error("Document dispatch session changed");
+          options.beforeDispatch(session.workspaceRealpath);
+        }
         promptSent = true; // A failed write may still have dispatched input.
         const promptId = sendPiPrompt(session.child, text, "followUp", options?.imagePaths);
         submittedPromptId = promptId;
