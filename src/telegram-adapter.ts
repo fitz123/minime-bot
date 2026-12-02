@@ -76,8 +76,10 @@ export function createTelegramApiAdapter({
     typingIntervalMs: TELEGRAM_TYPING_INTERVAL_MS,
     typingIndicator: binding?.typingIndicator !== false,
 
-    async sendMessage(text: string, options?: AgentAnswerOptions): Promise<string> {
+    async sendMessage(text: string, options?: AgentAnswerOptions, signal?: AbortSignal): Promise<string> {
       if (chatId == null) return "";
+      signal?.throwIfAborted();
+      const apiSignal = signal as Parameters<TelegramAdapterApi["sendMessage"]>[3];
       if (options?.purpose === "agent-answer") {
         const rich = options.nativeBlocks
           ? { blocks: options.nativeBlocks.map(block => {
@@ -87,21 +89,22 @@ export function createTelegramApiAdapter({
               return { ...block, photo: { ...block.photo, media: new InputFile(photo.path) } };
             }) }
           : { markdown: text, media: options.media?.map(({ id, path }) => ({ id, media: { type: "photo" as const, media: new InputFile(path) } })) };
-        const sent = await api.sendRichMessage(chatId, rich, threadOpts);
+        const sent = await api.sendRichMessage(chatId, rich, threadOpts, apiSignal);
         if (threadId != null) setThread(chatId, sent.message_id, threadId);
         recordMessage(chatId, sent.message_id, `@${_botUsername}`, options.indexText ?? text, "out");
         return String(sent.message_id);
       }
       const html = markdownToHtml(text);
       try {
-        const sent = await api.sendMessage(chatId, html, { ...threadOpts, parse_mode: "HTML" });
+        const sent = await api.sendMessage(chatId, html, { ...threadOpts, parse_mode: "HTML" }, apiSignal);
         if (threadId != null) setThread(chatId, sent.message_id, threadId);
         recordMessage(chatId, sent.message_id, `@${_botUsername}`, text, "out");
         return String(sent.message_id);
       } catch (err) {
         // Only fall back to plain text for HTML parse errors; re-throw everything else
         if (shouldFallbackToPlainText(err)) {
-          const sent = await api.sendMessage(chatId, text, { ...threadOpts });
+          signal?.throwIfAborted();
+          const sent = await api.sendMessage(chatId, text, { ...threadOpts }, apiSignal);
           if (threadId != null) setThread(chatId, sent.message_id, threadId);
           recordMessage(chatId, sent.message_id, `@${_botUsername}`, text, "out");
           return String(sent.message_id);
@@ -156,9 +159,10 @@ export function createTelegramApiAdapter({
       recordMessage(chatId, sent.message_id, `@${_botUsername}`, isImage ? "[photo]" : "[file]", "out");
     },
 
-    async replyError(text: string): Promise<void> {
+    async replyError(text: string, signal?: AbortSignal): Promise<void> {
       if (chatId == null) return;
-      const sent = await api.sendMessage(chatId, text, { ...threadOpts });
+      signal?.throwIfAborted();
+      const sent = await api.sendMessage(chatId, text, { ...threadOpts }, signal as Parameters<TelegramAdapterApi["sendMessage"]>[3]);
       if (threadId != null) setThread(chatId, sent.message_id, threadId);
       recordMessage(chatId, sent.message_id, `@${_botUsername}`, text, "out");
     },

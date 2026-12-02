@@ -159,8 +159,8 @@ examples use `@examplebot` as the bot's username.
 - `@examplebot добавь оба в календарь поездки`
 - `@examplebot добавь оба документа в календарь поездки`
 
-The whole text must match one of these forms, ignoring case and optional final
-`.` or `!`. In Russian, both verbs accept the optional word `документа`. A forum
+The whole text must match one of these forms, ignoring case, bold or italic
+formatting, and optional final `.` or `!`. In Russian, both verbs accept the optional word `документа`. A forum
 topic service reply is allowed. Ordinary replies, quotes, forwards, and
 unrelated addressed requests follow the existing routing rules.
 
@@ -171,8 +171,9 @@ minutes and are dropped during periodic cleanup. A live
 eviction temporarily blocks pairing until the evicted entry would expire.
 Only uploads received after activation and this process's start are eligible.
 Accepted requests claim both uploads once. If processing fails, send a fresh
-pair before retrying. `/stop` from the requesting uploader in the same topic
-cancels a pending or preparing request before it reaches the agent.
+pair before retrying. The requesting uploader can send `/stop` in the same
+topic before the request reaches the agent. Replying to the original request
+selects that request for cancellation.
 
 Supported receipts have one identifiable itinerary section, with a heading
 such as `Flight itinerary`, `Your flights`, `Маршрут перелёта` or `Ваши рейсы`.
@@ -201,14 +202,16 @@ names, and English month-first dates such as `Dec 10, 2026`. It checks any
 printed English weekday abbreviation against the date. Times can use `HH:MM`
 or AM/PM. An endpoint can include `Z` or a numeric UTC offset. When the
 itinerary explicitly says times are local to the respective airports, the bot
-passes the printed times as airport-local values. Main verifies each airport's
-timezone for the date and checks the chronology before a calendar write.
+passes the printed times as airport-local values. The bot checks connection
+order when both times are local to the same airport. Main resolves airport-local
+times and verifies printed offsets and chronology before a calendar write.
 
 A source may include up to four complete legs. Compact text starting with
 `Itinerary` and paired `Departure:` and `Arrival:` lines with printed offsets
 also works. Multiple itinerary sections, unmatched or out-of-section legs,
-ambiguous dates or timezone semantics, and inconsistent evidence produce a
-clarification without a calendar action.
+duplicate flight numbers on the same departure date, ambiguous dates or
+timezone semantics, and inconsistent evidence produce a clarification without
+a calendar action.
 
 Supported types are UTF-8 `text/plain` and unencrypted text-layer
 `application/pdf`. PDFs require existing `pdfinfo` and `pdftotext` executables

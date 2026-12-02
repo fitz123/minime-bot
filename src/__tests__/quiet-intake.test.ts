@@ -162,9 +162,13 @@ function documentFixture(t: TestContext, root: string, extractor: DocumentExtrac
   const metadata: string[] = [];
   const downloads: string[] = [];
   const notices: string[] = [];
+  const noticeTopics: unknown[] = [];
   const truncated = new Set<string>();
   fixture.bot.api.config.use(async (prev, method, payload, signal) => {
-    if (method === "sendMessage" && "text" in payload) notices.push(String(payload.text));
+    if (method === "sendMessage" && "text" in payload) {
+      notices.push(String(payload.text));
+      noticeTopics.push("message_thread_id" in payload ? payload.message_thread_id : undefined);
+    }
     if (method !== "getFile" || !("file_id" in payload)) return prev(method, payload, signal);
     const id = String(payload.file_id);
     metadata.push(id);
@@ -191,7 +195,7 @@ function documentFixture(t: TestContext, root: string, extractor: DocumentExtrac
     } });
   const request = (id: number, text = EN_REQUEST, extra?: Record<string, unknown>) =>
     fixture.deliver(id, { date: fixture.now + 2, text, entities: [{ type: "mention", offset: 0, length: "@fixture_bot".length }], ...extra });
-  return { ...fixture, bodies, metadata, downloads, notices, truncated, upload, request };
+  return { ...fixture, bodies, metadata, downloads, notices, noticeTopics, truncated, upload, request };
 }
 
 test("#295 real grammY and pinned Pi hand off complete receipt itineraries with airport-local times", async t => {
@@ -216,7 +220,11 @@ test("#295 real grammY and pinned Pi hand off complete receipt itineraries with 
   assert.equal(lookupMessage(group, 101), undefined);
   assert.equal(lookupMessage(group, 102), undefined);
 
-  await f.request(103, EN_REQUEST, topic);
+  await f.request(103, EN_REQUEST, { ...topic, entities: [
+    { type: "mention", offset: 0, length: "@fixture_bot".length },
+    { type: "bold", offset: 13, length: 8 },
+    { type: "italic", offset: 22, length: 9 },
+  ] });
   await f.messageQueue.waitForIdle();
   assert.deepEqual(f.metadata, ["fixture-alpha", "fixture-beta"]);
   assert.deepEqual(f.downloads, f.metadata);
@@ -250,6 +258,7 @@ test("#295 real grammY and pinned Pi hand off complete receipt itineraries with 
   assert.equal(extractions, 1, "an incomplete receipt is rejected before Pi");
   assert.equal(f.agentMessages.length, 1, "an incomplete receipt dispatches no second turn");
   assert.match(f.notices.at(-1)!, /Could not prepare both documents/);
+  assert.deepEqual(f.noticeTopics, [40]);
   assert.deepEqual(readdirSync(join(root, "profile")), ["auth.json"]);
   assert.deepEqual(readdirSync(join(root, "agent")), []);
   const durable = [readFileSync(transcript, "utf8"), JSON.stringify(logs), ...readdirSync(f.settings.stateDir)
@@ -287,12 +296,25 @@ test("#295 receipt evidence rejects missing, ambiguous, or out-of-section legs",
     first.replace("All times are local to the respective airports.\n", ""),
     first.replace("New York (JFK)", "New York (JFK or EWR)"),
     first.replace("Booking status: Confirmed", "Booking status: Cancelled"),
+    first.replace("10 December 2026 at 3:15 PM", "10 December 2026 at 11:15 AM"),
+    first.replace("10 December 2026 at 3:15 PM", "10 December 2026 at 12:00 PM"),
+    first.replace("Flight NX 482", "Flight nx0413"),
     first.replace("Fare and payment", "Total due"),
     first.replace("Fare and payment", "Your flights"),
     `${first}\nFlight NX 613 - onward travel`,
     `${first}\nArrival: Portland (PDX), 10 December 2026 at 7:00 PM`,
   ]) {
     assert.equal(await extractDocumentFacts([invalid, second], async () => assert.fail("Unsupported receipt reached Pi")), undefined);
+  }
+  const conflictingReturn = second.replace("Рейс NX 672", "Рейс nx0413")
+    .replace("15 декабря", "10 декабря").replace("16 декабря", "11 декабря");
+  assert.equal(await extractDocumentFacts([first, conflictingReturn], async () => assert.fail("Conflicting flight reached Pi")), undefined);
+  for (const incomparable of [
+    first.replace("Los Angeles (LAX), 10 December 2026 at 3:15 PM", "Portland (PDX), 10 December 2026 at 11:15 AM"),
+    first.replace("Los Angeles (LAX), 10 December 2026 at 3:15 PM", "Los Angeles (LAX), 10 December 2026 at 11:15 AM -08:00"),
+  ]) {
+    const facts = await extractDocumentFacts([incomparable, second], async input => JSON.stringify(fixtureEvidence(input)));
+    assert.ok(facts, "Main verifies connections with incomparable clocks");
   }
   const wrongLeg = fixtureEvidence(documents);
   wrongLeg.sources[0].segments[0].arrival = wrongLeg.sources[0].segments[1].arrival;
@@ -364,12 +386,18 @@ test("#295 lane and sender isolation, exact grammar, ambiguity, and failed-pair 
   await f.upload(205, "beta");
   await f.request(206, RU_REQUEST, { from: { id: 2, is_bot: false, first_name: "Other fixture" } });
   await f.request(207, EN_REQUEST, { message_thread_id: 50 });
+  for (const [index, type] of ["spoiler", "code", "blockquote"].entries()) {
+    await f.request(231 + index, EN_REQUEST, { entities: [{ type, offset: 0, length: EN_REQUEST.length }] });
+  }
+  await f.request(234, EN_REQUEST, { forward_origin: { type: "hidden_user", sender_user_name: "Fixture", date: f.now } });
+  await f.request(235, EN_REQUEST, { external_reply: { origin: { type: "hidden_user", sender_user_name: "Fixture", date: f.now } } });
   await f.request(208, EN_REQUEST, { reply_to_message: f.message(9, { text: "Quoted parent" }), quote: { text: "Quoted", position: 0 } });
   await f.request(209, "@fixture_bot Don't add both to the trip calendar");
   t.mock.timers.tick(5000);
   await f.messageQueue.waitForIdle();
   assert.equal(f.notices.length, 3);
   assert.match(f.notices[1], /Не удалось/);
+  assert.deepEqual(f.noticeTopics, [undefined, undefined, 50]);
   assert.deepEqual(f.metadata, []);
   assert.ok(f.spool.snapshot().some(record => record.text === "Text remains eligible."));
   assert.equal(f.agentMessages.length, 1);
@@ -454,15 +482,24 @@ test("#295 keeps an ordered fence before, during and after preparation and honor
   assert.match(f.agentMessages[2].text, /while waiting[\s\S]*during extraction/);
   assert.ok(!f.calls.includes("steer"));
 
-  await f.upload(307, "alpha");
-  await f.upload(308, "beta");
-  await f.request(309);
+  const topic = { message_thread_id: 40 };
+  await f.upload(307, "alpha", topic);
+  await f.upload(308, "beta", topic);
+  await f.request(309, EN_REQUEST, topic);
   await secondExtraction;
-  await f.deliver(310, { text: "/stop", entities: [{ type: "bot_command", offset: 0, length: 5 }] });
+  const stop = { ...topic, text: "/stop", entities: [{ type: "bot_command", offset: 0, length: 5 }],
+    reply_to_message: f.message(309, { ...topic, text: EN_REQUEST }) };
+  await f.deliver(310, { ...stop, from: { id: 2, is_bot: false, first_name: "Another fixture" } });
+  await f.deliver(311, { ...stop, reply_to_message: f.message(302, { ...topic, text: "An unrelated message" }) });
+  assert.equal(f.messageQueue.hasStandalone(`${group}:40`), true);
+  assert.deepEqual(f.notices, []);
+  await f.deliver(312, { ...stop, text: "/stop Fixture changed the connection." });
   await f.messageQueue.waitForIdle();
   assert.equal(f.agentMessages.length, 3);
   assert.match(f.notices.at(-1)!, /Document request stopped/);
-  assert.equal(f.messageQueue.hasStandalone(String(group)), false);
+  assert.deepEqual(f.noticeTopics, [40]);
+  assert.ok(f.spool.snapshot().some(record => record.text === "Fixture changed the connection."));
+  assert.equal(f.messageQueue.hasStandalone(`${group}:40`), false);
 });
 
 test("#295 rejects late and expired updates and holds ambiguity after a live eviction", () => {

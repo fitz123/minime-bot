@@ -1371,17 +1371,20 @@ export class SessionManager {
     chatId: string,
     agentId: string,
     text: string,
-    options?: { internal?: boolean; expectedSession?: ActiveSession; expires?: number; consumed?: () => void; outputDone?: Promise<void>; imagePaths?: string[]; beforeDispatch?: () => void },
+    options?: { internal?: boolean; expectedSession?: ActiveSession; expires?: number; consumed?: () => void; outputDone?: Promise<void>; imagePaths?: string[]; beforeDispatch?: () => void; dispatchSignal?: AbortSignal },
   ): AsyncGenerator<StreamLine> {
     if (this.isWorkerLane(chatId, agentId)) {
-      if (options?.internal || options?.expectedSession || options?.beforeDispatch) {
+      if (options?.internal || options?.expectedSession || options?.beforeDispatch || options?.dispatchSignal) {
         throw new AgentRuntimeError("unsupported_route", "Internal delivery is unavailable for worker-routed sessions.");
       }
       if (options?.imagePaths?.length) throw new AgentRuntimeError("unsupported_media", WORKER_MEDIA_UNSUPPORTED);
       yield* this.sendWorkerMessage(chatId, agentId, text);
       return;
     }
+    const dispatchSignal = options?.dispatchSignal;
+    dispatchSignal?.throwIfAborted();
     const session = options?.expectedSession ?? await this.getOrCreateSession(chatId, agentId);
+    dispatchSignal?.throwIfAborted();
 
     // Async channel: queue task pushes lines, generator yields them in real-time
     const buffer: StreamLine[] = [];
@@ -1406,9 +1409,18 @@ export class SessionManager {
       }
     };
 
+    // Cancel a queued dispatch without releasing PQueue ownership of a turn
+    // that has already started. This link is removed before the prompt write.
+    const admission = dispatchSignal && new AbortController();
+    const cancelDispatch = () => admission?.abort(dispatchSignal?.reason);
+    dispatchSignal?.addEventListener("abort", cancelDispatch, { once: true });
     // Start the queue task — do NOT await, so we can yield concurrently
     const taskPromise = session.queue.add(async () => {
-      try { options?.beforeDispatch?.(); }
+      dispatchSignal?.removeEventListener("abort", cancelDispatch);
+      try {
+        dispatchSignal?.throwIfAborted();
+        options?.beforeDispatch?.();
+      }
       catch (error) {
         finish(error instanceof Error ? error : new Error(String(error)));
         return;
@@ -1660,7 +1672,11 @@ export class SessionManager {
           this.resetIdleTimer(chatId);
         }
       }
-    }, { priority: options?.internal ? -1 : 0 });
+    }, { priority: options?.internal ? -1 : 0, signal: admission?.signal });
+    if (dispatchSignal) void taskPromise.catch(error => {
+      dispatchSignal.removeEventListener("abort", cancelDispatch);
+      finish(error instanceof Error ? error : new Error(String(error)));
+    });
 
     // Yield lines as they arrive from the queue task
     try {
@@ -2225,13 +2241,16 @@ export class SessionManager {
   async deliverPendingRecoveryNotice(
     chatId: string,
     platform: Pick<PlatformContext, "sendMessage">,
+    signal?: AbortSignal,
   ): Promise<boolean> {
     const stored = this.store.getSession(chatId);
     if (stored?.bindingState !== "bound" || !stored.pendingRecoveryNotice) {
       return false;
     }
     const notice = stored.pendingRecoveryNotice;
-    await platform.sendMessage(formatSessionRecoveryNotice(notice));
+    signal?.throwIfAborted();
+    await platform.sendMessage(formatSessionRecoveryNotice(notice), undefined, signal);
+    signal?.throwIfAborted();
     const acknowledged = this.store.acknowledgeRecoveryNotice(chatId, notice);
     if (acknowledged) {
       const active = this.active.get(chatId);

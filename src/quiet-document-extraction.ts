@@ -117,7 +117,7 @@ const DEPARTURE = /^(?:Departure|Departs|Вылет|Отправление):[ \t
 const ARRIVAL = /^(?:Arrival|Arrives|Прил[её]т|Прибытие):[ \t]*/iu;
 const RECEIPT_HEADING = /^(?:Flight itinerary|Your flights|Маршрут перел[её]та|Ваши рейсы)$/iu;
 const RECEIPT_FOOTER = /^(?:Fare and payment|Payment details|Important information|Данные об оплате|Информация об оплате|Важная информация)$/iu;
-const FLIGHT = /^(?:Flight|Рейс) [A-Z0-9]{2,3} ?\d{1,4}[A-Z]?$/iu;
+const FLIGHT = /^(?:Flight|Рейс) ([A-Z]{3}|[A-Z][A-Z0-9]|[0-9][A-Z]) ?(\d{1,4})([A-Z]?)$/iu;
 const FLIGHT_PREFIX = /^(?:Flight|Рейс) (?:[A-Z0-9]{2,3} ?)?\d{1,4}[A-Z]?\b/iu;
 const BOOKING_STATUS = /^(?:Status|Booking status|Статус|Статус бронирования):[ \t]*(.*)$/iu;
 const LOCAL_TIMES = /^(?:All times are (?:shown in local time|local(?: to the (?:respective|departure and arrival) airports)?)|Время указано местное(?: для каждого аэропорта)?|Время указано по местному времени каждого аэропорта)\.?$/iu;
@@ -162,23 +162,28 @@ interface SegmentEvidence {
 }
 
 interface Itinerary {
-  segments: { departure: Endpoint; arrival: Endpoint }[];
+  segments: { departure: Endpoint; arrival: Endpoint; flightNumber?: string }[];
   evidence: SegmentEvidence[];
   passenger?: string;
   status?: "confirmed";
   localNotice?: string;
 }
 
-function addLeg(itinerary: Itinerary, evidence: SegmentEvidence, receipt = false): boolean {
+function addLeg(itinerary: Itinerary, evidence: SegmentEvidence, flightNumber?: string): boolean {
+  const receipt = flightNumber !== undefined;
   const departure = readEndpoint(evidence.departure, DEPARTURE, receipt, !!itinerary.localNotice);
   const arrival = readEndpoint(evidence.arrival, ARRIVAL, receipt, !!itinerary.localNotice);
   if (!departure || !arrival || departure.airport === arrival.airport || itinerary.segments.length === MAX_SEGMENTS) return false;
   const instant = (endpoint: Endpoint) => "offset" in endpoint ? Date.parse(`${endpoint.date}T${endpoint.time}:00${endpoint.offset}`) : NaN;
   const previous = itinerary.segments.at(-1);
-  // Airport-local times are resolved and checked for chronology by Main using
-  // the specified airports. Comparing their wall times across zones is unsound.
+  // Only printed offsets establish comparable instants. A connection can
+  // also be checked when both clocks are local to the same airport.
   if (instant(arrival) <= instant(departure) || (previous && instant(departure) < instant(previous.arrival))) return false;
-  itinerary.segments.push({ departure, arrival });
+  const priorArrival = previous?.arrival;
+  if (priorArrival && departure.airport === priorArrival.airport
+    && "timeBasis" in departure && "timeBasis" in priorArrival
+    && `${departure.date}T${departure.time}` <= `${priorArrival.date}T${priorArrival.time}`) return false;
+  itinerary.segments.push({ departure, arrival, flightNumber });
   itinerary.evidence.push(evidence);
   return true;
 }
@@ -231,7 +236,10 @@ function readItinerary(text: string): Itinerary | undefined {
   if (!section.length || section.length % 3 !== 0) return;
   for (let index = 0; index < section.length; index += 3) {
     const [flight, departure, arrival] = section.slice(index, index + 3);
-    if (!FLIGHT.test(flight) || !addLeg(itinerary, { departure, arrival }, true)) return;
+    const identity = FLIGHT.exec(flight);
+    if (!identity) return;
+    const [, carrier, number, suffix] = identity;
+    if (!addLeg(itinerary, { departure, arrival }, `${carrier.toUpperCase()}${Number(number)}${suffix.toUpperCase()}`)) return;
   }
   return itinerary;
 }
@@ -262,13 +270,16 @@ export async function extractDocumentFacts(
   const first = readItinerary(documents[0]);
   const second = readItinerary(documents[1]);
   if (!first || !second) return;
-  const segmentKeys = [...first.segments, ...second.segments].map(({ departure, arrival }) =>
+  const allSegments = [...first.segments, ...second.segments];
+  const segmentKeys = allSegments.map(({ departure, arrival }) =>
     [departure.airport, departure.date, departure.time, arrival.airport, arrival.date, arrival.time].join(" "));
-  if (new Set(segmentKeys).size !== segmentKeys.length) return;
+  const flightKeys = allSegments.flatMap(({ departure, flightNumber }) => flightNumber ? [`${departure.date} ${flightNumber}`] : []);
+  if (new Set(segmentKeys).size !== segmentKeys.length || new Set(flightKeys).size !== flightKeys.length) return;
   const response = object(JSON.parse(await extract([evidenceForPi(first), evidenceForPi(second)])));
   if (!response || Object.keys(response).length !== 1 || !Array.isArray(response.sources) || response.sources.length !== 2
     || !matchesEvidence(response.sources[0], first, 0) || !matchesEvidence(response.sources[1], second, 1)) return;
   return [first, second].map(({ segments, passenger, status }) => ({
-    segments, passenger: passenger?.slice("Passenger: ".length), status,
+    segments: segments.map(({ departure, arrival }) => ({ departure, arrival })),
+    passenger: passenger?.slice("Passenger: ".length), status,
   }));
 }

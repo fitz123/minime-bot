@@ -35,6 +35,7 @@ export type ProcessFn = (
   onAgentOwnership: () => void,
   imagePaths?: string[],
   beforeDispatch?: () => void,
+  dispatchSignal?: AbortSignal,
 ) => Promise<void>;
 
 /**
@@ -55,6 +56,7 @@ export type RecoveryNoticeFn = (
   chatId: string,
   agentId: string,
   platform: PlatformContext,
+  signal?: AbortSignal,
 ) => Promise<void>;
 
 /** Prepare the lane before notice delivery; failures stop prompt processing. */
@@ -78,6 +80,7 @@ interface StandaloneEntry {
   agentId: string;
   platform: PlatformContext;
   owner: number;
+  requestId: number;
   controller: AbortController;
   deadline: AbortSignal;
   unavailable: string;
@@ -185,14 +188,15 @@ export class MessageQueue {
     chatId: string,
     agentId: string,
     platform: PlatformContext,
+    signal?: AbortSignal,
   ): Promise<void> {
     if (!this.recoveryNoticeFn) return;
     try {
-      await this.recoveryNoticeFn(chatId, agentId, platform);
+      await this.recoveryNoticeFn(chatId, agentId, platform, signal);
     } catch (err) {
       // Notice delivery is durable and retried on the next processing boundary.
       // It must never strand the user message that caused the replacement.
-      log.warn("message-queue", `Recovery notice delivery failed for ${chatId}:`, err);
+      if (!signal?.aborted) log.warn("message-queue", `Recovery notice delivery failed for ${chatId}:`, err);
     }
   }
 
@@ -299,12 +303,26 @@ export class MessageQueue {
   /** Reserve a lane position synchronously before the caller claims any input. */
   enqueueStandalone(chatId: string, entry: StandaloneEntry): boolean {
     if (!this.acceptingMessages) return false;
+    if (entry.deadline.aborted) {
+      this.replyStandalone(entry, entry.unavailable);
+      return false;
+    }
     const state = this.getState(chatId, entry.agentId);
     if (state.collectEntries.length >= this.queueCap) {
       this.rejectSaturatedInput(chatId, state, "collect", entry.platform);
       return false;
     }
     state.collectEntries.push(entry);
+    const expire = () => {
+      const index = state.collectEntries.indexOf(entry);
+      if (index < 0) return; // The active entry owns its deadline.
+      state.collectEntries.splice(index, 1);
+      entry.controller.abort();
+      this.replyStandalone(entry, entry.unavailable);
+      this.attemptAcknowledgedSteer(chatId, state);
+    };
+    entry.deadline.addEventListener("abort", expire, { once: true });
+    entry.controller.signal.addEventListener("abort", () => entry.deadline.removeEventListener("abort", expire), { once: true });
     if (!state.busy) {
       if (state.debounceTimer) clearTimeout(state.debounceTimer);
       state.debounceTimer = null;
@@ -320,16 +338,26 @@ export class MessageQueue {
     return !!state && (state.activeStandalone !== undefined || state.collectEntries.some(entry => "prepare" in entry));
   }
 
-  cancelStandalone(chatId: string, owner: number): boolean {
+  cancelStandalone(chatId: string, owner: number, requestId?: number): boolean {
     const state = this.queues.get(chatId);
     if (!state) return false;
+    const matches = (entry: CollectEntry | StandaloneEntry | undefined): entry is StandaloneEntry =>
+      !!entry && "prepare" in entry && entry.owner === owner && (requestId === undefined || entry.requestId === requestId)
+      && !entry.dispatched && !entry.controller.signal.aborted;
     let cancelled = false;
-    for (const entry of [state.activeStandalone, ...state.collectEntries]) {
-      if (entry && "prepare" in entry && entry.owner === owner && !entry.dispatched && !entry.controller.signal.aborted) {
+    if (matches(state.activeStandalone)) {
+      state.activeStandalone.controller.abort();
+      cancelled = true;
+    }
+    for (let index = state.collectEntries.length - 1; index >= 0; index--) {
+      const entry = state.collectEntries[index];
+      if (matches(entry)) {
+        state.collectEntries.splice(index, 1);
         entry.controller.abort();
         cancelled = true;
       }
     }
+    if (cancelled) this.attemptAcknowledgedSteer(chatId, state);
     return cancelled;
   }
 
@@ -519,37 +547,46 @@ export class MessageQueue {
     const { controller, deadline, platform, agentId } = entry;
     const signal = AbortSignal.any([controller.signal, deadline]);
     const current = () => this.queues.get(chatId) === state && !controller.signal.aborted;
-    try {
-      // The preparation boundary may handle untrusted source data. Keep any
-      // exception from it out of queue logs, replies, and the agent session.
+    let interrupt!: () => void;
+    const interrupted = new Promise<never>((_resolve, reject) => {
+      interrupt = () => reject(signal.reason);
+    });
+    const run = async () => {
+      // Avoid exposing errors from untrusted input through logs or replies.
       let text: string | undefined;
-      if (!signal.aborted) {
-        try { text = await entry.prepare(signal); } catch { /* use the bounded notice below */ }
-      }
-      if (!current()) return;
-      if (text && !deadline.aborted) {
-        await this.prepareSessionFn?.(chatId, agentId);
-        if (current() && !deadline.aborted) await this.deliverRecoveryNotice(chatId, agentId, platform);
-        if (!current()) return;
-        if (!deadline.aborted) {
-          await this.processFn(chatId, agentId, text, platform, () => {}, undefined, () => {
-            signal.throwIfAborted();
-            entry.dispatched = true;
-          });
-          return;
-        }
-      }
-      await platform.replyError(entry.unavailable).catch(() => {});
+      try { text = await entry.prepare(signal); } catch { /* use the unavailable notice */ }
+      signal.throwIfAborted();
+      if (!text) return false;
+      await this.prepareSessionFn?.(chatId, agentId);
+      signal.throwIfAborted();
+      await this.deliverRecoveryNotice(chatId, agentId, platform, signal);
+      signal.throwIfAborted();
+      await this.processFn(chatId, agentId, text, platform, () => {}, undefined, () => {
+        signal.throwIfAborted();
+        signal.removeEventListener("abort", interrupt);
+        entry.dispatched = true;
+      }, signal);
+      return true;
+    };
+    signal.addEventListener("abort", interrupt, { once: true });
+    try {
+      signal.throwIfAborted();
+      if (!await Promise.race([run(), interrupted]) && current()) this.replyStandalone(entry, entry.unavailable);
     } catch (error) {
       if (current()) {
         const reply = !entry.dispatched && deadline.aborted ? entry.unavailable : sessionErrorMessage(error);
-        await platform.replyError(reply).catch(() => {});
+        this.replyStandalone(entry, reply);
       }
     } finally {
+      signal.removeEventListener("abort", interrupt);
       controller.abort();
       state.activeStandalone = undefined;
       this.settleBusyGeneration(state);
     }
+  }
+
+  private replyStandalone(entry: StandaloneEntry, text: string): void {
+    void entry.platform.replyError(text, AbortSignal.timeout(5_000)).catch(() => {});
   }
 
   private beginBusyGeneration(state: ChatQueueState): void {
