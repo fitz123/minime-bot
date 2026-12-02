@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026.12.0
+
+- Quiet Telegram intake can use two new, unmentioned itinerary documents on one addressed request without archiving originals (#295, #298).
+
 ## 2026.11.18
 
 - Add opt-in quiet Telegram text intake and managed private project synthesis (#295, #296).
