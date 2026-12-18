@@ -145,8 +145,8 @@ describe("package-owned Pi invocation", () => {
     assert.equal(invocation.command, "/usr/local/bin/node");
     assert.deepEqual(invocation.args, [RPC_ENTRY, "--model", "gpt-5.5"]);
     assert.deepEqual(invocation.diagnostic, {
-      expectedVersion: "1.5.0",
-      detectedVersion: "1.5.0",
+      expectedVersion: "1.10.0",
+      detectedVersion: "1.10.0",
       entrypointKind: "rpc",
       versionMismatch: false,
     });
@@ -162,7 +162,7 @@ describe("package-owned Pi invocation", () => {
     assert.notEqual(invocation.command, "pi");
   });
 
-  it("resolves the real installed 1.5.0 CLI/RPC and preserves upstream GPT-5.6 metadata", () => {
+  it("resolves the installed Pi CLI/RPC and exposes the upstream Codex catalog", () => {
     const rpcEntry = fileURLToPath(
       import.meta.resolve("@earendil-works/pi-coding-agent/rpc-entry"),
     );
@@ -182,6 +182,11 @@ describe("package-owned Pi invocation", () => {
     assert.equal(rpc.diagnostic.versionMismatch, false);
     assert.equal(cli.diagnostic.versionMismatch, false);
 
+    const astra = OPENAI_CODEX_MODELS["gpt-6.3-astra"];
+    assert.equal(astra?.id, "gpt-6.3-astra");
+    assert.equal(astra.provider, "openai-codex");
+    assert.equal(astra.api, "openai-codex-responses");
+
     for (const id of ["gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra"] as const) {
       const model = OPENAI_CODEX_MODELS[id];
       assert.equal(model.provider, "openai-codex", id);
@@ -200,7 +205,7 @@ describe("package-owned Pi invocation", () => {
   });
 
   it(
-    "resumes a copied Pi 0.80.6 session through the installed 1.5.0 RPC without provider work",
+    "resumes a copied Pi 0.80.6 session through the installed Pi RPC without provider work",
     { timeout: 20_000 },
     async () => {
       const temp = mkdtempSync(join(tmpdir(), "minime-pi-0806-resume-"));
@@ -398,7 +403,7 @@ describe("package-owned Pi invocation", () => {
     }));
     const diagnostic = formatPiRuntimeDiagnostic(invocation.diagnostic);
 
-    assert.match(diagnostic, /expectedVersion=1\.5\.0/);
+    assert.match(diagnostic, /expectedVersion=1\.10\.0/);
     assert.match(diagnostic, /entrypointKind=cli/);
     assert.match(diagnostic, /versionMismatch=true/);
     assert.doesNotMatch(diagnostic, /\/opt\//);

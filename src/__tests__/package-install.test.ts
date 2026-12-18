@@ -491,7 +491,7 @@ describe("package artifact install", () => {
         const manifest = JSON.parse(
           readFileSync(join(projectDir, "node_modules", ...packageName.split("/"), "package.json"), "utf8"),
         ) as { version?: string };
-        assert.equal(manifest.version, "1.5.0", packageName);
+        assert.equal(manifest.version, "1.10.0", packageName);
       }
       const codingAgentRoot = join(
         projectDir,
@@ -512,7 +512,7 @@ describe("package artifact install", () => {
         const nestedManifest = JSON.parse(
           readFileSync(resolvedManifestPath, "utf8"),
         ) as { version?: string };
-        assert.equal(nestedManifest.version, "1.5.0", `Pi nested ${packageName}`);
+        assert.equal(nestedManifest.version, "1.10.0", `Pi nested ${packageName}`);
       }
       assert.equal(
         (JSON.parse(readFileSync(codingAgentRequire.resolve("brace-expansion/package.json"), "utf8")) as {
@@ -1179,7 +1179,7 @@ const { resolvePackageOwnedPiInvocation } = await importPackageFile("dist/pi-run
 const installedRpcInvocation = resolvePackageOwnedPiInvocation("rpc", ["--offline"]);
 const installedCliInvocation = resolvePackageOwnedPiInvocation("cli", ["--offline"]);
 
-assert.equal(installedPiManifest.version, "1.5.0");
+assert.equal(installedPiManifest.version, "1.10.0");
 assert.equal(installedRpcEntry, join(installedPiRoot, "dist", "bundle", "rpc-entry.js"));
 assert.deepEqual(installedRpcInvocation.args, [installedRpcEntry, "--offline"]);
 assert.deepEqual(
@@ -1576,7 +1576,7 @@ const askAgentArgs = await importPackageFile("dist/pi-extensions/ask-agent-args.
 const piInvocation = await importPackageFile("dist/pi-extensions/pi-invocation.js");
 const fastVerifier = await importPackageFile("dist/verify-codex-fast.js");
 const fastEvidence = await fastVerifier.verifyCodexFast();
-assert.equal(fastEvidence.piVersion, "1.5.0");
+assert.equal(fastEvidence.piVersion, "1.10.0");
 assert.ok(fastEvidence.requestChecks >= 21);
 assert.ok(fastEvidence.commandsChecked >= 21);
 const installedChildInvocation = piInvocation.resolvePiInvocation(["--mode", "json"]);

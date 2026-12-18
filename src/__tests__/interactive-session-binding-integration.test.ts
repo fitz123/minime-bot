@@ -355,7 +355,9 @@ describe("pinned Pi exact interactive session integration", { concurrency: false
     const priorUmask = process.umask(0o022);
 
     try {
-      PiSessionManager.create(workspace, sessionDirectory);
+      const session = PiSessionManager.create(workspace, sessionDirectory);
+      // Pi creates the directory when it persists the first message.
+      session.appendMessage({ role: "user", content: "Offline fixture", timestamp: Date.now() });
       assert.strictEqual(lstatSync(sessionDirectory).mode & 0o777, 0o755);
 
       const location = resolveInteractiveSessionLocation(makeAgent(workspace), {
@@ -409,7 +411,7 @@ describe("pinned Pi exact interactive session integration", { concurrency: false
       const sessionArgument = child.spawnargs.indexOf("--session");
       const sessionDirectoryArgument = child.spawnargs.indexOf("--session-dir");
 
-      assert.strictEqual(EXPECTED_PI_PACKAGE_VERSION, "1.5.0");
+      assert.strictEqual(EXPECTED_PI_PACKAGE_VERSION, "1.10.0");
       assert.match(
         child.spawnargs[1],
         /node_modules[\\/]@earendil-works[\\/]pi-coding-agent[\\/]dist[\\/]bundle[\\/]rpc-entry\.js$/,

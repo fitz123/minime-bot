@@ -147,6 +147,16 @@ test('actual Pi consultation, chat and cron use one worker subscription with sep
   assert.equal(consultationPromptCount(f.d), 3);
 });
 
+test('Anthropic consultation sends one request with message threads disabled', { timeout: 15_000 }, async t => {
+  const f = setup(t);
+  const result = await f.ask('CONSULT_ONE CONSULT_ANTHROPIC_THREADS');
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, 'consultation_failed');
+  const requests = readFileSync(join(f.d.workspace, 'consultation-anthropic-requests.jsonl'), 'utf8')
+    .trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(requests, [{ thread: null, threadsBeta: false }]);
+});
+
 const unlistedModelId = 'consultation-fixture/unlisted-preview:low';
 
 test('consultation sends the unlisted literal model ID and configured thinking to its subscription provider', { timeout: 15_000 }, async t => {

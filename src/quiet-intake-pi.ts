@@ -56,9 +56,9 @@ async function main(): Promise<void> {
       appendSystemPrompt: [], appendSystemPromptOverride: () => [],
     },
   });
-  // The Anthropic adapter has a separate model fallback path from retry.
+  // Disable Anthropic thread resubmissions and model fallbacks for the digest.
   const requestModel = model.api === "anthropic-messages"
-    ? { ...model, compat: { ...model.compat, allowedFallbackModels: [] } }
+    ? { ...model, compat: { ...model.compat, supportsMessageThreads: false, allowedFallbackModels: [] } }
     : model;
   const { session } = await createAgentSessionFromServices({
     services, sessionManager: SessionManager.inMemory(cwd), model: requestModel,

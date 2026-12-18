@@ -224,8 +224,8 @@ export function collectFoundationLocalRules(foundation: ResolvedBehavioralFounda
 }
 
 /** Native discovery with owner directories pruned before any metadata/support read.
- * Pi's public directory loader has no exclusion option. Keep its 1.5.0 discovery
- * and ignore semantics here, delegating all skill parsing to the native loader.
+ * Pi's `loadSkillsFromDir` has no exclusion option. Apply its discovery and
+ * ignore rules to the pruned tree and delegate skill parsing to `loadSkills`.
  */
 function loadSkillsExcluding(dir: string, root: string, excluded: Set<string>): LoadSkillsResult {
   const result: LoadSkillsResult = { skills: [], diagnostics: [] };
@@ -345,7 +345,7 @@ export function renderBehavioralFoundation(foundation: ResolvedBehavioralFoundat
   ].join("\n\n");
 }
 
-/** Explicit paths remain enabled by Pi 1.5.0 even when ambient discovery is off. */
+/** Pi's `loadSkills` loads explicit paths with default discovery disabled. */
 export function foundationSkillArgs(skillPaths: readonly string[]): string[] {
   return ["--no-skills", ...skillPaths.flatMap(path => ["--skill", path])];
 }

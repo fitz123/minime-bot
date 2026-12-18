@@ -756,6 +756,30 @@ test("pinned Pi sends a real isolated prompt through its subscription transport"
   assert.equal(rejected.stdout, "");
 });
 
+test("Anthropic digest sends one request with message threads disabled", t => {
+  const root = mkdtempSync(join(tmpdir(), "quiet-intake-anthropic-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { profile, authFile } = fixtureSubscription(root);
+  writeFileSync(authFile, JSON.stringify({
+    anthropic: { type: "oauth", access: "sk-ant-oat-fixture", refresh: "fixture", expires: Date.now() + 3600_000 },
+  }));
+  const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+  const completed = spawnSync(process.execPath, [
+    "--import", here("./fixtures/quiet-intake-pi-transport.mjs"),
+    "--import", import.meta.resolve("tsx"), here("../quiet-intake-pi.ts"),
+  ], {
+    cwd: root, env: { HOME: root, PI_CODING_AGENT_DIR: profile, PI_OFFLINE: "1", TMPDIR: root, TSX_DISABLE_CACHE: "1" },
+    encoding: "utf8", timeout: 15_000,
+    input: JSON.stringify({ model: "anthropic/claude-opus-4-6", thinking: "off",
+      input: { projectContext: "Synthetic instrument.", messages: [{ id: "fixture", date: 1, text: "Calibration succeeded." }] } }),
+  });
+  assert.equal(completed.status, 1, completed.stderr);
+  assert.equal(completed.stdout, "");
+  const requests = readFileSync(join(root, "anthropic-digest-requests.jsonl"), "utf8")
+    .trim().split("\n").map(line => JSON.parse(line));
+  assert.deepEqual(requests, [{ model: "claude-opus-4-6", thread: null, threadsBeta: false }]);
+});
+
 test("read-only Telegram preflight requires a group and local membership with ordinary-message capability", async () => {
   const api = (type: string, status: string, enabled: boolean) => ({
     getMe: async () => ({ ...botUser, can_read_all_group_messages: enabled }),

@@ -1,4 +1,5 @@
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
+import { stream as streamAnthropic } from '@earendil-works/pi-ai/api/anthropic-messages';
 import { appendFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -33,6 +34,27 @@ export default function (pi) {
         || (!normal && !prompt.includes('CONSULT_ONE'))
         || !instructions.includes('ISOLATED_TARGET_CONTEXT')
         || instructions.includes('SYNTHETIC_AMBIENT_SYSTEM');
+      if (!failed && prompt.includes('CONSULT_ANTHROPIC_THREADS')) {
+        return streamAnthropic({ ...model, baseUrl: 'https://api.anthropic.com' }, context, {
+          ...options,
+          fetch: async (_url, init) => {
+            const { thread } = JSON.parse(init.body);
+            const beta = new Headers(init.headers).get('anthropic-beta') ?? '';
+            appendFileSync('consultation-anthropic-requests.jsonl', JSON.stringify({
+              thread: thread?.type ?? null,
+              threadsBeta: beta.includes('message-threads-'),
+            }) + '\n');
+            return Response.json({
+              type: 'error',
+              error: {
+                type: 'invalid_request_error',
+                message: 'Synthetic request rejection',
+                ...(thread ? { details: { error_code: 'thread_unsupported_request' } } : {}),
+              },
+            }, { status: 400 });
+          },
+        });
+      }
       let answer = normal ? 'PRIMARY_PROFILE_ANSWER'
         : prompt.includes('CONSULT_LONG') ? 'a'.repeat(40_000) + '?' : 'ISOLATED_TARGET_ANSWER';
       if (prompt.includes('CONSULT_LITERAL')) {

@@ -1,10 +1,26 @@
-// Run the pinned Pi session and Codex request/response adapter, replacing only
-// the remote transport. Every other fetch is rejected before network access.
+// Run the pinned Pi session and provider adapters with synthetic HTTP responses.
 import assert from "node:assert/strict";
+import { appendFileSync } from "node:fs";
 import { zstdDecompressSync } from "node:zlib";
 
 let calls = 0;
 globalThis.fetch = async (url, init) => {
+  const endpoint = new URL(url);
+  if (endpoint.origin === "https://api.anthropic.com" && endpoint.pathname === "/v1/messages") {
+    const { model, thread } = JSON.parse(init.body);
+    const beta = new Headers(init.headers).get("anthropic-beta") ?? "";
+    appendFileSync("anthropic-digest-requests.jsonl", JSON.stringify({
+      model, thread: thread?.type ?? null, threadsBeta: beta.includes("message-threads-"),
+    }) + "\n");
+    return Response.json({
+      type: "error",
+      error: {
+        type: "invalid_request_error",
+        message: "Synthetic request rejection",
+        ...(thread ? { details: { error_code: "thread_unsupported_request" } } : {}),
+      },
+    }, { status: 400 });
+  }
   assert.equal(++calls, 1);
   assert.equal(String(url), "https://chatgpt.com/backend-api/codex/responses");
   const headers = new Headers(init.headers);
