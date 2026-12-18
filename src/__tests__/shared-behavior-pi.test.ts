@@ -33,7 +33,7 @@ test("pinned Pi offline: shared rule, private local context, native lazy skill/s
       "--extension", resolve("test-fixtures/agent-runtime/foundation-provider.mjs"),
       "--model", "foundation-offline/fixture", "--thinking", "off", "--tools", "read", "Verify shared foundation",
     ]);
-    assert.equal(invocation.diagnostic.detectedVersion, "1.5.0");
+    assert.equal(invocation.diagnostic.detectedVersion, "1.10.0");
     const result = await new Promise<{ stdout: string; stderr: string }>((done, reject) => {
       const child = execFile(invocation.command, invocation.args, {
         cwd: f.workspace, timeout: 20_000, maxBuffer: 2_000_000,

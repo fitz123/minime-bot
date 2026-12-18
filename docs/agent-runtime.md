@@ -276,7 +276,7 @@ publication contract is described in [shared-behavior.md](shared-behavior.md).
 
 The worker owns Pi, context artifacts, transcripts, and per-lane records. Private
 roots are canonical worker-owned 0700 directories; records/transcripts are 0600.
-Pi is resolved from the package's pinned 1.5.0 dependency, never PATH. Its child
+Pi is resolved from the package's pinned 1.10.0 dependency, never PATH. Its child
 environment is explicitly constructed from descriptor roots and fixed runtime
 settings. The legacy deployment resolver/context fallback is not used.
 

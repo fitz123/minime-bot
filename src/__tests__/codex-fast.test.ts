@@ -178,7 +178,7 @@ test("trusted launch identities clear caller/thread state for cron, target hando
 
 test("actual installed Pi loads Fast, routes native commands without LLM, and runs warm request matrix", { timeout: 20_000 }, async () => {
   const result = await verifyCodexFast();
-  assert.equal(result.piVersion, "1.5.0");
+  assert.equal(result.piVersion, "1.10.0");
   assert.ok(result.requestChecks >= 21);
   assert.ok(result.commandsChecked >= 21);
 });
@@ -193,5 +193,5 @@ test("offline verifier CLI executes through a current directory symlink", { time
   });
   assert.equal(result.error, undefined);
   assert.equal(result.status, 0, result.stderr || result.stdout);
-  assert.deepEqual(JSON.parse(result.stdout), { piVersion: "1.5.0", requestChecks: 53, commandsChecked: 95 });
+  assert.deepEqual(JSON.parse(result.stdout), { piVersion: "1.10.0", requestChecks: 53, commandsChecked: 95 });
 });
