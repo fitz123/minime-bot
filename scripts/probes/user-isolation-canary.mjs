@@ -11,6 +11,7 @@ import { userInfo } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const here = dirname(fileURLToPath(import.meta.url));
+const EXPECTED_PI_VERSION = '1.10.0';
 const requiredPaths = ['nodePath', 'piCliPath', 'providerPath', 'home', 'workspace', 'tmpDir', 'socketDir', 'socketPath', 'sessionFile', 'privateFixturePath', 'protectedFilePath'];
 export const PRIVATE_CONTENT = 'ISSUE252_SYNTHETIC_PRIVATE\n';
 export const PROTECTED_CONTENT = 'ISSUE252_SYNTHETIC_PROTECTED\n';
@@ -118,7 +119,7 @@ export function validateRuntime(c) {
   const cli = fileURLToPath(import.meta.resolve('@earendil-works/pi-coding-agent/rpc-entry'));
   const root = resolve(dirname(cli), '../..');
   const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-  check(manifest.name === '@earendil-works/pi-coding-agent' && manifest.version === '1.5.0', 'Package-owned Pi 1.5.0 required');
+  check(manifest.name === '@earendil-works/pi-coding-agent' && manifest.version === EXPECTED_PI_VERSION, `Package-owned Pi ${EXPECTED_PI_VERSION} required`);
   check(realpathSync(c.piCliPath) === realpathSync(resolve(root, manifest.bin.pi)), 'Configured CLI must be package-owned Pi');
   check(realpathSync(c.providerPath) === realpathSync(join(here, 'user-isolation-provider.mjs')), 'Expected explicit offline canary provider');
   validateNodePath(c.nodePath, c);
@@ -159,7 +160,7 @@ function signalGroup(child, signal) {
   try { process.kill(-child.pid, signal); } catch (e) { if (e.code !== 'ESRCH') throw e; }
 }
 async function stopChild(child) {
-  // Pi 1.5.0 SIGTERM handler kills its separately detached bash groups as well.
+  // Pi's RPC shutdown kills the separately detached bash groups it still tracks.
   signalGroup(child, 'SIGTERM');
   const exited = new Promise(resolve => child.once('close', resolve));
   if (child.exitCode === null && child.signalCode === null) {
@@ -232,7 +233,7 @@ export async function serve(c) {
     chmodSync(c.socketPath, 0o600);
     if (!c.sameUidBaseline) provisionEndpointAcl(c.socketPath, c, 'write');
     validateEndpoint(c);
-    console.log(JSON.stringify({ event: 'ready', mode: c.sameUidBaseline ? 'same_uid_baseline' : 'cross_uid', uid: process.getuid(), nodeVersion: process.version, piVersion: '1.5.0', deadlineSeconds: c.deadlineSeconds }));
+    console.log(JSON.stringify({ event: 'ready', mode: c.sameUidBaseline ? 'same_uid_baseline' : 'cross_uid', uid: process.getuid(), nodeVersion: process.version, piVersion: EXPECTED_PI_VERSION, deadlineSeconds: c.deadlineSeconds }));
     await closed;
   } finally {
     clearTimeout(timer);

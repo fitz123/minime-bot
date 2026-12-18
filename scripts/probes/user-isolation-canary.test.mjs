@@ -39,7 +39,13 @@ function run(mode, c, configPath) {
 }
 async function ready(server) {
   const deadline = Date.now() + 10000;
-  while (!server.output().stdout.includes('"event":"ready"')) {
+  while (true) {
+    const { stdout } = server.output();
+    const line = stdout.split('\n').slice(0, -1).find(line => line.startsWith('{"event":"ready"'));
+    if (line) {
+      assert.equal(JSON.parse(line).piVersion, '1.10.0');
+      return;
+    }
     if (server.child.exitCode !== null || Date.now() > deadline) throw new Error(`Server not ready: ${JSON.stringify(server.output())}`);
     await delay(20);
   }
@@ -293,7 +299,8 @@ test('baseline server fails before startup for wrong UID, GID or HOME', async ()
 test('server refuses a symlinked session and an existing nonprivate HOME', async () => {
   for (const scenario of ['session-link', 'public-home']) {
     const { c, configPath } = fixture();
-    mkdirSync(c.home, { mode: scenario === 'public-home' ? 0o755 : 0o700 });
+    mkdirSync(c.home, { mode: 0o700 });
+    if (scenario === 'public-home') chmodSync(c.home, 0o755);
     if (scenario === 'session-link') {
       mkdirSync(join(c.home, 'sessions'), { mode: 0o700 });
       symlinkSync(c.privateFixturePath, c.sessionFile);
@@ -306,7 +313,7 @@ test('server refuses a symlinked session and an existing nonprivate HOME', async
   }
 });
 
-test('real package Pi 1.5.0 baseline: identity, tool results, disk resume, abort, disconnect, deadline', { timeout: 60000 }, async t => {
+test('real package Pi 1.10.0 baseline: identity, tool results, disk resume, abort, disconnect, deadline', { timeout: 60000 }, async t => {
   const { c, configPath } = fixture();
   const availability = createServer();
   try { await new Promise((resolve, reject) => { availability.once('error', reject); availability.listen(c.socketPath, resolve); }); await new Promise(resolve => availability.close(resolve)); }

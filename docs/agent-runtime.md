@@ -173,24 +173,21 @@ retries, automatic compaction, and cache warming disabled.
 It uses SSE to avoid Codex WebSocket resubmissions and disables Anthropic's
 strict-tool resubmissions and model fallbacks for the consultation.
 
-The pinned Pi 1.5.0 implementation uses the following paths under
-`node_modules/@earendil-works/`.
-
-- `pi-coding-agent/dist/config.js:510` resolves the worker's
-  `PI_CODING_AGENT_DIR`. `dist/core/model-runtime.js:79` uses the default
-  credential store and selects an in-memory model catalog with
-  `modelsPath: null`. `dist/core/auth-storage.js:289` opens `auth.json` in
-  the agent directory.
-- `pi-coding-agent/dist/core/settings-manager.js:251` and
-  `dist/core/session-manager.js:1376` provide in-memory settings and session
-  storage. The CLI RPC setters at `dist/modes/rpc/rpc-mode.js:421` call
-  settings setters that save to storage at
-  `dist/core/settings-manager.js:646` and `:697`.
-- `pi-coding-agent/dist/core/sdk.js:193` passes the provider retry budget
-  into requests, and `:285` selects the transport. Codex WebSocket and SSE
-  retry paths are in `pi-ai/dist/api/openai-codex-responses.js:193` and
-  `:261`. Anthropic's strict-tool resubmission and fallback selection are in
-  `pi-ai/dist/api/anthropic-messages.js:453` and `:1011`.
+- In `pi-coding-agent`, `getAgentDir` resolves `PI_CODING_AGENT_DIR`, and
+  `AuthStorage.create` defaults to `auth.json` in that directory.
+  `ModelRuntime.create` uses that credential store with an in-memory catalog
+  when given `modelsPath: null`.
+- `SettingsManager.inMemory` and `SessionManager.inMemory` provide
+  consultation settings and session storage. The `set_steering_mode` and
+  `set_follow_up_mode` handlers in `runRpcMode` call
+  `AgentSession.setSteeringMode` and `AgentSession.setFollowUpMode`, which
+  update the supplied settings manager. The RPC handlers for model and
+  thinking level update the session without persisting defaults.
+- The SDK's `createAgentSession` applies provider retry and transport
+  settings. The `stream` function in `pi-ai/api/openai-codex-responses`
+  handles retries on the WebSocket and SSE paths. In
+  `pi-ai/api/anthropic-messages`, `stream` handles strict-tool resubmission
+  and `buildParams` adds allowed model fallbacks.
 
 The result contains one answer, capped at 32,768 UTF-16 code units and 128 KiB,
 with the usual truncation and clarification flags. Errors contain no question,
@@ -245,8 +242,9 @@ controller configuration or auth is passed over IPC.
 
 Ambient extensions, skills, prompt templates, and context discovery are disabled.
 Prepared worker spawns always pass `--system-prompt`: the explicit persona path
-when present, otherwise an empty string. In pinned Pi 1.5.0 this suppresses
-independent `SYSTEM.md` discovery while retaining Pi's built-in default prompt.
+when present, otherwise an empty string. `DefaultResourceLoader.reload` treats
+the empty string as explicit, suppressing `discoverSystemPromptFile` and
+retaining Pi's built-in default prompt.
 Descriptor capabilities select package wrappers. The trusted constructor's
 `trustedTestExtensions` can also add fixture code;
 there is no extension-path, cwd, executable, environment, or transcript-path
@@ -287,10 +285,11 @@ model, and thinking selection. Pi fuzzy-model fallback is rejected.
 Close and restart reuse that same binding. Missing, corrupt, or unsafe binding
 records reject rather than minting replacement identities. Transcript checks
 cover path, ownership/mode, header, identity, and Pi openability; they do not
-validate full JSONL integrity. Pinned Pi 1.5.0 skips malformed later records,
-including an unparseable partial tail, when loading history. A parseable final
-record is handled normally. For a valid-header file with a nonempty unterminated
-tail, Pi appends a newline; it does not truncate the skipped malformed bytes.
+validate full JSONL integrity. Pi's `SessionManager.open` loads history
+through `loadEntriesFromFile`, which skips malformed records, including an
+unparseable final record, and accepts a parseable final record. When a file
+with a valid header has a nonempty unterminated tail, `loadEntriesFromFile`
+appends a newline and preserves the existing bytes.
 Exact adoption fingerprints the staged history and relies on the same Pi
 JSONL open behavior. Whole-history repair remains outside the operation.
 An incomplete initial lane allocation also needs explicit
@@ -334,10 +333,11 @@ The client never reconnects/resends automatically. The worker aborts owned work 
 
 Abort terminates/reaps the owned Pi process and active tracked tools, then opens
 the same exact transcript with the same handle before accepting another prompt.
-Close, disconnect, and SIGTERM reap Pi without deleting history. Cleanup uses
-Pi 1.5.0's active tracked bash-group SIGTERM behavior, with bounded process-group
-SIGKILL fallback. Pi stops tracking a bash group once its originating shell
-returns. Detached jobs whose originating bash tool already completed are outside
+Close, disconnect, and SIGTERM reap Pi without deleting history. Pi's
+`runRpcMode` calls `killTrackedDetachedChildren` during SIGTERM shutdown.
+The worker bounds termination with a process-group SIGKILL fallback.
+Pi stops tracking a bash group when its originating shell closes.
+Detached jobs whose originating bash tool already completed are outside
 this cleanup guarantee. Keep worker bash work foregrounded and awaited; any
 escaped user-local background work requires explicit operator ownership. Cleanup
 is not proof that all processes under the worker UID are gone. This slice has

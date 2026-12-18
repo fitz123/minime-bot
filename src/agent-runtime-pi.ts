@@ -95,7 +95,7 @@ export class AgentRuntimePi {
     this.active = undefined;
   }
 
-  /** Pi 1.5.0 SIGTERM cleans active tracked tools; completed detached jobs are unowned. */
+  /** Pi RPC shutdown kills tracked bash groups while their originating shells are active. */
   stop(): Promise<void> {
     return this.stopped ??= this.stopOwnedChild();
   }

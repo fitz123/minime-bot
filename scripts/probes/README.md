@@ -1,10 +1,11 @@
 # Issue252 execution canary (preparatory tooling)
 
-This standalone, credential-free probe uses this checkout's actual Pi **1.5.0**
-CLI and an explicitly loaded offline provider. It is not imported by the runtime
-or included in package publication. It tests synthetic execution, transcript
-resume, and cancellation; a passing result does not establish production runtime
-isolation or provider authentication behavior.
+This standalone, credential-free probe uses this checkout's actual Pi **1.10.0**
+CLI and an explicitly loaded offline provider. The server verifies the package
+version before startup and reports it as `piVersion` in its readiness record.
+The probe lives outside the runtime and published package. It tests synthetic
+execution, transcript resume, and cancellation. Production isolation and
+provider authentication require separate evidence.
 
 The parent owns account/privilege provisioning, clean dependency publication,
 root-owned staging, the external descriptor and launchd plist, and all lifecycle
@@ -146,10 +147,11 @@ nonsecret descriptor. It gets `--no-extensions --no-skills --no-prompt-templates
 --no-context-files`, followed by only the offline fixture and the built-in bash
 tool. It never inherits the launcher's credentials or workspace variables.
 Disconnect, server SIGTERM/SIGINT, or deadline triggers owner-side Pi/process-group
-cancellation. Pi 1.5.0 itself tracks and kills its detached bash groups on SIGTERM;
-the harness bounds Pi termination with a 2-second SIGKILL fallback. The server
-reserves 2.5 seconds of the configured lifetime for cleanup, closes sockets, and
-exits without a restart loop. It removes only its socket; transcripts, marker,
+cancellation. Pi's `runRpcMode` calls `killTrackedDetachedChildren` on SIGTERM
+to kill bash groups it still tracks. The harness bounds Pi termination with
+a 2-second SIGKILL fallback. The server reserves 2.5 seconds of the configured
+lifetime for cleanup, closes sockets, and exits without a restart loop.
+It removes only its socket; transcripts, marker,
 outbox, directories, and reports remain. The external parent plist should use
 `KeepAlive=false`.
 

@@ -1,4 +1,4 @@
-/** Pinned Pi 1.5.0 parser entrypoints, without its CLI/SDK barrel side effects. */
+/** Package-owned Pi parser entrypoints, loaded directly to avoid CLI and SDK initialization. */
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type * as Pi from "@earendil-works/pi-coding-agent";
