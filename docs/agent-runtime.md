@@ -170,8 +170,8 @@ models. Pi owns credential access and refresh in that profile.
 
 Each consultation supplies in-memory settings with agent and provider
 retries, automatic compaction, and cache warming disabled.
-It uses SSE to avoid Codex WebSocket resubmissions and disables Anthropic's
-strict-tool resubmissions and model fallbacks for the consultation.
+It uses SSE to avoid Codex WebSocket resubmissions. Anthropic consultations
+disable message threads, strict-tool resubmissions, and model fallbacks.
 
 - In `pi-coding-agent`, `getAgentDir` resolves `PI_CODING_AGENT_DIR`, and
   `AuthStorage.create` defaults to `auth.json` in that directory.
@@ -186,8 +186,9 @@ strict-tool resubmissions and model fallbacks for the consultation.
 - The SDK's `createAgentSession` applies provider retry and transport
   settings. The `stream` function in `pi-ai/api/openai-codex-responses`
   handles retries on the WebSocket and SSE paths. In
-  `pi-ai/api/anthropic-messages`, `stream` handles strict-tool resubmission
-  and `buildParams` adds allowed model fallbacks.
+  `pi-ai/api/anthropic-messages`, `stream` handles thread and strict-tool
+  resubmissions outside the retry budget, and `buildParams` adds allowed
+  model fallbacks.
 
 The result contains one answer, capped at 32,768 UTF-16 code units and 128 KiB,
 with the usual truncation and clarification flags. Errors contain no question,

@@ -50,10 +50,17 @@ const runtime = await createAgentSessionRuntime(async ({ sessionManager }) => {
     || !modelRuntime.isUsingSubscription(provider)) {
     throw new Error('Pi consultation requires the explicit model and its worker subscription');
   }
-  // Anthropic can resubmit a strict-tool rejection or request model fallbacks
-  // independently of maxRetries. Override that model's request capabilities locally.
+  // Anthropic's thread and strict-tool resubmissions run outside maxRetries.
   const requestModel = model.api === 'anthropic-messages'
-    ? { ...model, compat: { ...model.compat, supportsStrictTools: false, allowedFallbackModels: [] } }
+    ? {
+      ...model,
+      compat: {
+        ...model.compat,
+        supportsMessageThreads: false,
+        supportsStrictTools: false,
+        allowedFallbackModels: [],
+      },
+    }
     : model;
   const session = await createAgentSessionFromServices({
     services, sessionManager, model: requestModel, thinkingLevel: resources.thinking, tools: [...resources.tools],
