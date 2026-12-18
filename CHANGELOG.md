@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026.12.1
+
+- Upgrade packaged Pi to 1.10.0 for the current Codex catalog, including GPT-6.3 Astra, while preserving session continuity and single-request consultations and quiet intake (#300, #301).
+
 ## 2026.12.0
 
 - Quiet Telegram intake can use two new, unmentioned itinerary documents on one addressed request without archiving originals (#295, #298).
